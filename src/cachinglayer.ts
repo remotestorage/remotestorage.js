@@ -150,15 +150,17 @@ abstract class CachingLayer {
   private _withSharedLock<T> (update: () => Promise<T>): Promise<T> {
     const name = this.sharedLockName();
     const locks: LockManager | undefined = globalContext.navigator?.locks;
-    if (!name || !locks) { return update(); }
-
-    return locks.request(name, async () => {
+    // Wait for the commit even without a lock, so a failed write is reported.
+    const run = async (): Promise<T> => {
       try {
         return await update();
       } finally {
         await this.waitForCommit();
       }
-    });
+    };
+    if (!name || !locks) { return run(); }
+
+    return locks.request(name, run);
   }
 
   // functions that will be overwritten

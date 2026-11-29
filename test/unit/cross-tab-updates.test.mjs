@@ -10,16 +10,24 @@ import config from '../../build/config.js';
  * Minimal IndexedDB double shared by several "tabs". Requests and commits
  * complete asynchronously, like the real API.
  */
-function createFakeDb (name, { failPuts = false } = {}) {
+function createFakeDb (name, { failPuts = false, throwOnPut = false, throwOnAbort = false } = {}) {
   const rows = new Map();
-  return {
+  const db = {
     name,
     rows,
     failPuts,
+    throwOnPut,
+    throwOnAbort,
     transaction (stores, mode) {
       const tx = { oncomplete () {}, onerror () {}, onabort () {} };
       const pending = [];
-      tx.abort = () => { pending.length = 0; tx.aborted = true; };
+      // Like the real API, aborting fires the abort event asynchronously.
+      tx.abort = () => {
+        if (db.throwOnAbort) { throw new Error('InvalidStateError'); }
+        pending.length = 0;
+        tx.aborted = true;
+        setTimeout(() => tx.onabort(), 0);
+      };
       tx.objectStore = () => ({
         get (path) {
           const req = {};
@@ -29,12 +37,15 @@ function createFakeDb (name, { failPuts = false } = {}) {
           });
           return req;
         },
-        put (node) { pending.push(() => rows.set(node.path, structuredClone(node))); },
+        put (node) {
+          if (db.throwOnPut) { throw new Error('DataCloneError'); }
+          pending.push(() => rows.set(node.path, structuredClone(node)));
+        },
         delete (path) { pending.push(() => rows.delete(path)); }
       });
       setTimeout(() => {
         if (tx.aborted) { return; }
-        if (mode === 'readwrite' && this.failPuts) {
+        if (mode === 'readwrite' && db.failPuts) {
           tx.onerror();
           tx.onabort();
           return;
@@ -45,6 +56,7 @@ function createFakeDb (name, { failPuts = false } = {}) {
       return tx;
     }
   };
+  return db;
 }
 
 /**
@@ -158,6 +170,36 @@ describe('Updates from several tabs sharing one cache (#1437)', function () {
       // Tab A must not reuse its uncommitted snapshot of the folder.
       expect(db.rows.get('/foo/').local.itemsMap).to.deep.equal({ b: true, c: true });
     });
+
+    [false, true].forEach(throwOnAbort => {
+      it(`reports a put that throws synchronously${throwOnAbort ? ', even if abort throws' : ''}`, async function () {
+        const db = createFakeDb('rs-test-throw', { throwOnPut: true, throwOnAbort });
+        const tab = new IndexedDB(db);
+
+        let error;
+        await tab.put('/foo/a', 'from A', 'text/plain').catch(e => { error = e; });
+        expect(error?.message).to.equal('DataCloneError');
+        expect(tab.putsRunning).to.equal(0);
+
+        db.throwOnPut = false;
+        await tab.put('/foo/b', 'from A', 'text/plain');
+        expect(db.rows.get('/foo/').local.itemsMap).to.deep.equal({ b: true });
+      });
+    });
+
+    it('reports a commit that failed before anyone waited for it', async function () {
+      const db = createFakeDb('rs-test-early-failure', { failPuts: true });
+      const tab = new IndexedDB(db);
+
+      await tab.setNodes({ '/foo/a': { path: '/foo/a', local: { body: 'a' } } });
+      await new Promise(resolve => setTimeout(resolve, 5));
+
+      let error;
+      await tab.waitForCommit().catch(e => { error = e; });
+      expect(error).to.equal('transaction error');
+      // The error is reported once.
+      await tab.waitForCommit();
+    });
   });
 
   describe('without the Web Locks API', function () {
@@ -183,6 +225,15 @@ describe('Updates from several tabs sharing one cache (#1437)', function () {
       await new Promise(resolve => setTimeout(resolve, 5));
 
       expect(db.rows.get('/foo/').local.itemsMap).to.deep.equal({ a: true, b: true });
+    });
+
+    it('reports a failed commit', async function () {
+      const db = createFakeDb('rs-test-no-locks-failure', { failPuts: true });
+      const tab = new IndexedDB(db);
+
+      let error;
+      await tab.put('/foo/a', 'a', 'text/plain').catch(e => { error = e; });
+      expect(error).to.equal('transaction error');
     });
   });
 });

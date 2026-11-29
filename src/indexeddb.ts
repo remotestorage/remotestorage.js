@@ -59,6 +59,7 @@ class IndexedDB extends CachingLayer {
   commitSlownessWarning: any; // TODO null | number (but node's setInterval returns an unknown type)
   private commitWaiters: { resolve: () => void; reject: (err: unknown) => void }[] = [];
   private commitError: unknown;
+  private flushing = false;
 
   constructor(database) {
     super();
@@ -163,6 +164,8 @@ class IndexedDB extends CachingLayer {
     if (Object.keys(this.changesQueued).length > 0) {
       this.changesRunning = this.changesQueued;
       this.changesQueued = {};
+      // Counts as running until the outcome below is recorded.
+      this.flushing = true;
       this.setNodesInDb(this.changesRunning).then(() => {
         // Committed nodes are read from the database again, which other tabs
         // may have updated since.
@@ -172,8 +175,12 @@ class IndexedDB extends CachingLayer {
         // Don't serve the uncommitted nodes; report the failure to the writer.
         this.changesRunning = {};
         this.commitError = err;
-      }).then(this.flushChangesQueued.bind(this));
-    } else if (this.putsRunning === 0) {
+      }).then(() => {
+        this.flushing = false;
+        this.flushChangesQueued();
+      });
+    } else if (this.putsRunning === 0 && this.commitWaiters.length > 0) {
+      // With no waiters, keep the error for the next waitForCommit call.
       const waiters = this.commitWaiters;
       const err = this.commitError;
       this.commitWaiters = [];
@@ -189,8 +196,10 @@ class IndexedDB extends CachingLayer {
    * @internal
    */
   protected waitForCommit (): Promise<void> {
-    if (this.putsRunning === 0 && Object.keys(this.changesQueued).length === 0) {
-      return Promise.resolve();
+    if (!this.flushing && this.putsRunning === 0 && Object.keys(this.changesQueued).length === 0) {
+      const err = this.commitError;
+      this.commitError = undefined;
+      return err ? Promise.reject(err) : Promise.resolve();
     }
     return new Promise((resolve, reject) => { this.commitWaiters.push({ resolve, reject }); });
   }
@@ -270,7 +279,7 @@ class IndexedDB extends CachingLayer {
           }
         } catch (e) {
           log('[IndexedDB] Error while writing', path, node, e);
-          transaction.abort();
+          try { transaction.abort(); } catch (abortError) { /* already inactive */ }
           finish(e);
           return;
         }
