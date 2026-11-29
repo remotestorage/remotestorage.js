@@ -512,6 +512,30 @@ describe('Dropbox backend', () => {
       expect(seenAuthorization).to.deep.equal(['Bearer ' + ACCESS_TOKEN, 'Bearer ' + NEW_TOKEN]);
     });
 
+    it("retries after a 429 when the refresh rotated the refresh token", async function () {
+      this.timeout(5000);
+      let getFileCalls = 0;
+      fetchMock.mock({name: 'getFile', url: DOWNLOAD_URL}, () => {
+        getFileCalls++;
+        if (getFileCalls === 1) {
+          return {status: 401, body: JSON.stringify({error_summary: "expired_access_token/", error: {".tag": "expired_access_token"}})};
+        }
+        if (getFileCalls === 2) {
+          return {status: 429, headers: {'Retry-After': '1'}, body: JSON.stringify({error: 'too_many_requests'})};
+        }
+        return {status: 200, body: 'abc', headers: {'Dropbox-API-Result': httpHeaderSafeJson(FILE_RESULT)}};
+      });
+      // The refresh rotates the refresh token; the retry must carry the new one
+      mockTokenResponse({status: 200, body: JSON.stringify({access_token: NEW_TOKEN, refresh_token: 'rotated-refresh', token_type: 'bearer'})});
+
+      const result = await dropbox.get('/foo');
+
+      expect(result).to.have.property('statusCode', 200);
+      expect(getFileCalls).to.equal(3);
+      expect(fetchMock.calls('getFile')[2][1].headers.Authorization).to.equal('Bearer ' + NEW_TOKEN);
+      expect(dropbox.refreshToken).to.equal('rotated-refresh');
+    });
+
     it("does not retry when the refresh returns the same token", async () => {
       let getFileCalls = 0;
       const errorSpy = sinon.spy();

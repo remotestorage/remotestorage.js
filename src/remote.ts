@@ -112,19 +112,14 @@ export class RemoteBase extends EventHandling {
    * changes the access token without changing the session, so `_lastRefresh`
    * tells those two cases apart.
    */
-  _sessionRetryToken (usedToken: string | false, refreshedToken: string | false = usedToken, requestRefreshToken: string | null = this.refreshToken): string | null {
-    if (!this.connected || usedToken === false || refreshedToken === false) { return null; }
+  _sessionRetryToken (usedToken: string | false, requestRefreshToken: string | null = this.refreshToken): string | null {
+    if (!this.connected || usedToken === false) { return null; }
     if (this._lastRefresh?.from === usedToken && this._lastRefresh.to === this.token &&
         this._lastRefresh.refreshToken === this.refreshToken) {
       return this.token;
     }
-    if (refreshedToken !== usedToken &&
-        this._lastRefresh?.from === refreshedToken && this._lastRefresh.to === this.token &&
-        this._lastRefresh.refreshToken === this.refreshToken) {
-      return this.token;
-    }
-    if (this.token === refreshedToken && this.refreshToken === requestRefreshToken) {
-      return refreshedToken;
+    if (this.token === usedToken && this.refreshToken === requestRefreshToken) {
+      return usedToken;
     }
     return null;
   }
