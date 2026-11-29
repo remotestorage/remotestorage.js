@@ -721,6 +721,31 @@ describe('Dropbox backend', () => {
       expect(calls[1][1].headers.Authorization).to.equal('Bearer ' + NEW_TOKEN);
     });
 
+    it("retries after two consecutive 429s when another request rotated the refresh token", async function () {
+      this.timeout(5000);
+      let getFileCalls = 0;
+      fetchMock.mock({name: 'getFile', url: DOWNLOAD_URL}, () => {
+        getFileCalls++;
+        if (getFileCalls === 1) {
+          // Another request refreshes the same session before this 429 is
+          // handled, and the server rotates both tokens
+          dropbox._storeTokens(NEW_TOKEN, 'rotated-refresh', 'bearer');
+          dropbox._lastRefresh = { from: ACCESS_TOKEN, to: NEW_TOKEN, refreshToken: 'rotated-refresh' };
+          return {status: 429, headers: {'Retry-After': '1'}, body: JSON.stringify({error: 'too_many_requests'})};
+        }
+        if (getFileCalls === 2) {
+          return {status: 429, headers: {'Retry-After': '1'}, body: JSON.stringify({error: 'too_many_requests'})};
+        }
+        return {status: 200, body: 'abc', headers: {'Dropbox-API-Result': httpHeaderSafeJson(FILE_RESULT)}};
+      });
+
+      const result = await dropbox.get('/foo');
+
+      expect(result).to.have.property('statusCode', 200);
+      expect(getFileCalls).to.equal(3);
+      expect(fetchMock.calls('getFile')[2][1].headers.Authorization).to.equal('Bearer ' + NEW_TOKEN);
+    });
+
     it("retries after a same-session refresh that keeps the access token during a 429 delay", async function () {
       this.timeout(5000);
       let getFileCalls = 0;

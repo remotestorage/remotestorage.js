@@ -775,8 +775,9 @@ class Dropbox extends RemoteBase implements Remote {
             // this request against the old account.
             return xhr;
           }
-          // re-runs original request
-          return this._request(method, url, options, numAttempts+1, retryToken, requestRefreshToken);
+          // re-runs original request; another request may have rotated the
+          // refresh token meanwhile, so carry the session's current one
+          return this._request(method, url, options, numAttempts+1, retryToken, this.refreshToken);
         }
       } else {
         return xhr;
