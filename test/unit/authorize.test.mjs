@@ -327,6 +327,22 @@ describe("Authorize", () => {
       expect(document.location.search).to.equal('?code=app&state=dashboard');
     });
 
+    it("keeps an app query-string parameter named 'code' when there is no PKCE transaction", () => {
+      const rs = new RemoteStorage();
+      const mockRemote = new MockRemote(rs);
+      mockRemote.on = () => {};
+      mockRemote._emit = () => {};
+      rs.remote = mockRemote;
+      rs.setBackend(undefined);
+      // No stored transaction, so rs.js can't tell whether this is its callback
+      document.location.href = 'https://example.com/app/?code=INVITE123&state=dashboard';
+      Authorize._rs_init(rs);
+
+      rs._handlers['features-loaded'][0]();
+
+      expect(document.location.search).to.equal('?code=INVITE123&state=dashboard');
+    });
+
     it("when it sees a code but no code verifier, doesn't call remote.configure()", async () => {
       const rs = new RemoteStorage();
       const mockRemote = new MockRemote(rs);

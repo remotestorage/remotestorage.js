@@ -176,15 +176,28 @@ function hasAuthCallbackParams (params: AuthResult): boolean {
     typeof params.rsDiscovery === 'object';
 }
 
+/** Parse a query string or fragment into parameters. */
+function parseParams (query: string): AuthResult {
+  const params = {};
+  for (const [key, value] of new URLSearchParams(query)) {
+    params[key] = value;
+  }
+  return params;
+}
+
 /** The query string parameters of a URL, without the fragment. */
 function extractQueryParams (url?: string): AuthResult {
   // eslint-disable-next-line
   const location = url || Authorize.getLocation().href;
-  const params = {};
-  for (const [key, value] of new URL(location).searchParams) {
-    params[key] = value;
-  }
-  return params;
+  return parseParams(new URL(location).search);
+}
+
+/** The fragment parameters of a URL, without the query string. */
+function extractFragmentParams (url?: string): AuthResult {
+  // eslint-disable-next-line
+  const location = url || Authorize.getLocation().href;
+  const hashPos = location.indexOf('#');
+  return hashPos === -1 ? {} : parseParams(location.substring(hashPos + 1));
 }
 
 /** All callback parameters, from the query string and the fragment. */
@@ -490,12 +503,7 @@ export class Authorize {
     const params = extractParams();
     const hasCallbackParams = hasAuthCallbackParams(params);
     // The OAuth response is in the query only when the fragment does not carry one
-    const href = Authorize.getLocation().href;
-    const hashPos = href.indexOf('#');
-    const fragment = hashPos === -1 ? '' : href.substring(hashPos + 1);
-    const fragmentParams = new URLSearchParams(fragment);
-    const hasFragmentCallbackParams = ['access_token', 'code', 'error', 'remotestorage']
-      .some((key) => fragmentParams.has(key));
+    const hasFragmentCallbackParams = hasAuthCallbackParams(extractFragmentParams());
     const hasQueryCallbackParams = !hasFragmentCallbackParams &&
       hasAuthCallbackParams(extractQueryParams());
     let location: Location;
@@ -528,6 +536,17 @@ export class Authorize {
         log("[Authorize] Ignoring OAuth code parameter, because no PKCE code verifier found in sessionStorage");
         return;
       }
+      // A matching PKCE transaction is what proves the query is our callback; an
+      // app query parameter that merely shares a name (e.g. `?code=INVITE123`)
+      // must be left alone. Only when the response came back in the query: for
+      // the implicit flow it is in the fragment and the query belongs to the app.
+      // Cleanup runs here, not at init, because `features-loaded` can be delayed
+      // by asynchronous feature initialization and a reload in that window must
+      // still find the code so the transaction can complete the exchange on the
+      // next load.
+      if (hasQueryCallbackParams) {
+        stripAuthQueryParams();
+      }
       restoreAppState(transaction);
       if (state !== transaction.state) {
         if (typeof remoteStorage._forgetPendingScope === 'function') {
@@ -550,22 +569,15 @@ export class Authorize {
         return;
       }
 
-      // Clean the callback URL now, when the code is about to be handled, and
-      // not at init: `features-loaded` can be delayed by asynchronous feature
-      // initialization, and a reload in that window must still find the code so
-      // the stored PKCE transaction can complete the exchange on the next load.
-      // Only when the response came back in the query: for the implicit flow it
-      // is in the fragment and the query belongs to the app.
-      if (hasQueryCallbackParams) {
-        stripAuthQueryParams();
-      }
-
       if (params.error) {
         // A denied or failed code flow: drop its transaction, and give the app
         // its hash back as a successful one would. A transaction with another
         // state is left from an abandoned attempt; drop it, but not its hash.
         const transaction = Authorize.takePkceTransaction();
         if (transaction?.state === params.state) {
+          if (hasQueryCallbackParams) {
+            stripAuthQueryParams();
+          }
           restoreAppState(transaction);
         }
         if (typeof remoteStorage._forgetPendingScope === 'function') {
