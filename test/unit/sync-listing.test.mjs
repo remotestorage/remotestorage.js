@@ -122,6 +122,60 @@ describe('Sync nested folder listings', function() {
     expect(await this.client.getListing('', false)).to.deep.equal({});
   });
 
+  it('removes a child folder that a fetch emptied from a pending ancestor listing', async function() {
+    await this.rs.local.setNodes({
+      '/foo/': {
+        path: '/foo/',
+        common: { itemsMap: { 'emptied/': true } },
+        local: { itemsMap: { 'emptied/': true, pending: true } }
+      },
+      '/foo/emptied/': { path: '/foo/emptied/', common: { itemsMap: { doc: true }, revision: 'old' } },
+      '/foo/emptied/doc': {
+        path: '/foo/emptied/doc',
+        common: { body: 'gone', contentType: 'text/plain', revision: 'doc' }
+      }
+    });
+    await receive(this.rs.sync, '/foo/emptied/', {}, 'new');
+    expect(await this.client.getListing('', false)).to.deep.equal({ pending: true });
+  });
+
+  it('keeps a folder whose cached node is missing when a descendant is deleted', async function() {
+    await this.rs.local.setNodes({
+      '/foo/': {
+        path: '/foo/',
+        common: { itemsMap: { 'uncached/': true } },
+        local: { itemsMap: { 'uncached/': true, pending: true } }
+      }
+    });
+    await receive(this.rs.sync, '/foo/uncached/doc', undefined, undefined, 404);
+    expect(await this.client.getListing('', false)).to.deep.equal({ 'uncached/': true, pending: true });
+  });
+
+  it('keeps a folder whose cached node has no listing yet when a descendant is deleted', async function() {
+    await this.rs.local.setNodes({
+      '/foo/': {
+        path: '/foo/',
+        common: { itemsMap: { 'placeholder/': true } },
+        local: { itemsMap: { 'placeholder/': true, pending: true } }
+      },
+      '/foo/placeholder/': { path: '/foo/placeholder/', common: { revision: 'folder', timestamp: 1 } }
+    });
+    await receive(this.rs.sync, '/foo/placeholder/doc', undefined, undefined, 404);
+    expect(await this.client.getListing('', false)).to.deep.equal({ 'placeholder/': true, pending: true });
+  });
+
+  it('leaves listings alone when a 304 arrives for an uncached node', async function() {
+    await this.rs.local.setNodes({
+      '/foo/': {
+        path: '/foo/',
+        common: { itemsMap: { doc: true } },
+        local: { itemsMap: { doc: true, pending: true } }
+      }
+    });
+    await receive(this.rs.sync, '/foo/doc', undefined, 'doc', 304);
+    expect(await this.client.getListing('', false)).to.deep.equal({ doc: true, pending: true });
+  });
+
   it('repairs an existing hidden folder when its cached listing is confirmed by a 304', async function() {
     await this.rs.local.setNodes({
       '/foo/': {

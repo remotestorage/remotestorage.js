@@ -697,8 +697,11 @@ export class Sync {
       nodes[path].common.timestamp = this.now();
     }
 
-    await this.updateParentListings(path, nodes[path]);
-    this.assertCurrentSession();
+    // An uncached node says nothing about its visibility; leave listings alone.
+    if (nodes[path]) {
+      await this.updateParentListings(path, nodes[path]);
+      this.assertCurrentSession();
+    }
     await this._sessionLocal.setNodes(this.flush(nodes));
   }
 
@@ -715,11 +718,18 @@ export class Sync {
     this.assertCurrentSession();
     const changedNodes: RSNodes = {};
     let childVisible = isLocallyVisible(node);
+    // Whether the child's visibility was read from its own listing. A folder
+    // that is uncached, or cached without a listing yet, may still hold
+    // unfetched items, so it is never removed.
+    let childKnown = true;
 
     for (let i = 1; i < paths.length; i++) {
       const parentNode = nodes[paths[i]];
       // Uncached intermediate folders do not hide a known visible descendant.
-      if (!parentNode) { continue; }
+      if (!parentNode) {
+        childKnown = false;
+        continue;
+      }
 
       const childPath = paths[i - 1];
       const itemName = childPath.substring(paths[i].length);
@@ -731,7 +741,7 @@ export class Sync {
             parentNode.local.itemsMap[itemName] = true;
             changed = true;
           }
-        } else if (isDocument(childPath) && parentNode.local.itemsMap[itemName]) {
+        } else if (childKnown && parentNode.local.itemsMap[itemName]) {
           delete parentNode.local.itemsMap[itemName];
           changed = true;
         }
@@ -746,6 +756,7 @@ export class Sync {
         }
       }
       childVisible = isLocallyVisible(parentNode);
+      childKnown = !!(parentNode.local?.itemsMap || parentNode.common?.itemsMap);
     }
 
     await this._sessionLocal.setNodes(this.flush(changedNodes));
