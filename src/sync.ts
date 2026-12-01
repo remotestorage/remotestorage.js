@@ -103,6 +103,10 @@ function isLocallyVisible (node: RSNode): boolean {
     latest.body !== undefined && latest.body !== false;
 }
 
+function hasListing (node: RSNode): boolean {
+  return !!(node.local?.itemsMap || node.common?.itemsMap);
+}
+
 function handleVisibility (env, rs): void {
   function handleChange (isForeground): void {
     const oldValue = rs.getCurrentSyncInterval();
@@ -721,7 +725,7 @@ export class Sync {
     // Whether the child's visibility was read from its own listing. A folder
     // that is uncached, or cached without a listing yet, may still hold
     // unfetched items, so it is never removed.
-    let childKnown = true;
+    let childKnown = !node || isDocument(path) || hasListing(node);
 
     for (let i = 1; i < paths.length; i++) {
       const parentNode = nodes[paths[i]];
@@ -756,7 +760,7 @@ export class Sync {
         }
       }
       childVisible = isLocallyVisible(parentNode);
-      childKnown = !!(parentNode.local?.itemsMap || parentNode.common?.itemsMap);
+      childKnown = hasListing(parentNode);
     }
 
     await this._sessionLocal.setNodes(this.flush(changedNodes));
@@ -1222,6 +1226,11 @@ export class Sync {
 
     try {
       const completed = await this.handleResponse(task.path, task.action, res);
+      // The session may have been replaced during the final cache write.
+      if (!this.isCurrentSession()) {
+        this.discardStaleTask(task);
+        return;
+      }
       this.finishSuccessfulTask(task, completed);
     } catch (err) {
       // A `SessionEndedError` means the session changed after the check above

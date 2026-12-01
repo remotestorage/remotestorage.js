@@ -164,6 +164,45 @@ describe('Sync nested folder listings', function() {
     expect(await this.client.getListing('', false)).to.deep.equal({ 'placeholder/': true, pending: true });
   });
 
+  it('keeps a folder placeholder without a listing when a 304 confirms its revision', async function() {
+    await this.rs.local.setNodes({
+      '/foo/': {
+        path: '/foo/',
+        common: { itemsMap: { 'placeholder/': true } },
+        local: { itemsMap: { 'placeholder/': true, pending: true } }
+      },
+      '/foo/placeholder/': { path: '/foo/placeholder/', common: { revision: 'folder', timestamp: 1 } }
+    });
+    await receive(this.rs.sync, '/foo/placeholder/', undefined, 'folder', 304);
+    expect(await this.client.getListing('', false)).to.deep.equal({ 'placeholder/': true, pending: true });
+  });
+
+  it('does not report a task done when the session is replaced during ancestor reconciliation', async function() {
+    await this.rs.local.setNodes({
+      '/foo/': { path: '/foo/', common: { itemsMap: {} }, local: { itemsMap: { pending: true } } }
+    });
+    const staleSync = this.rs.sync;
+    const local = this.rs.local;
+    const setNodes = local.setNodes.bind(local);
+    let writes = 0;
+    local.setNodes = (nodes) => {
+      // The second write is the ancestor listing update after the fetch.
+      if (++writes === 2) { this.rs.sync = new Sync(this.rs); }
+      return setNodes(nodes);
+    };
+    const events = [];
+    const emit = this.rs._emit.bind(this.rs);
+    this.rs._emit = (name, ...args) => { events.push(name); return emit(name, ...args); };
+
+    await staleSync.finishTask({
+      action: 'get', path: '/foo/doc',
+      promise: Promise.resolve({ statusCode: 200, body: 'body', contentType: 'text/plain', revision: 'doc' })
+    }, false);
+
+    expect(writes).to.equal(2);
+    expect(events).to.not.include('sync-req-done');
+  });
+
   it('leaves listings alone when a 304 arrives for an uncached node', async function() {
     await this.rs.local.setNodes({
       '/foo/': {
