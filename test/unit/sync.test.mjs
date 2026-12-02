@@ -1042,6 +1042,48 @@ describe("Sync", function() {
         expect(this.rs.sync.needsPush(node)).to.be.true;
       });
 
+      it("does not let a late PUT success replace a newer completed push", async function() {
+        // A's marker expired, and B's push of Y completed at r3 meanwhile.
+        await this.rs.local.setNodes({
+          [path]: { path, common: { body: { v: "Y" }, contentType: "application/json", revision: "r3" } }
+        });
+
+        this.resolvePut({ statusCode: 200, revision: "r2" });
+        await this.rs.sync.finishTask(this.task, false);
+
+        const node = await getNode(this.rs);
+        expect(node.common.body).to.deep.equal({ v: "Y" });
+        expect(node.common.revision).to.equal("r3");
+        expect(node.local).to.be.undefined;
+      });
+
+      it("does not let a late DELETE success remove a recreated document", async function() {
+        const deletePath = "/foo/gone";
+        await this.rs.local.setNodes({
+          [deletePath]: {
+            path: deletePath,
+            common: { body: "v0", contentType: "text/plain", revision: "r1" },
+            local: { body: false, timestamp: 1234567891000 }
+          }
+        });
+        let resolveDelete;
+        this.rs.remote.delete = sinon.stub().returns(
+          new Promise(resolve => { resolveDelete = resolve; })
+        );
+        const task = await this.rs.sync.doTask(deletePath);
+
+        // Another tab recreated the document at r3 meanwhile.
+        await this.rs.local.setNodes({
+          [deletePath]: { path: deletePath, common: { body: "Z", contentType: "text/plain", revision: "r3" } }
+        });
+        resolveDelete({ statusCode: 200, revision: "r2" });
+        await this.rs.sync.finishTask(task, false);
+
+        const node = (await this.rs.local.getNodes([deletePath]))[deletePath];
+        expect(node.common.body).to.equal("Z");
+        expect(node.common.revision).to.equal("r3");
+      });
+
       it("leaves no push marker when a delete first fetches the revision", async function() {
         const deletePath = "/foo/unknown";
         await this.rs.local.setNodes({

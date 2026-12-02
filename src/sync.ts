@@ -30,6 +30,12 @@ interface ResponseStatus {
   networkProblems: boolean | undefined;
 }
 
+/**
+ * A push version as sent by a request, with the `common` revision the request
+ * was based on (`undefined` for an initial PUT).
+ */
+type SentPush = RSItem & { baseRevision?: string };
+
 interface SyncTask {
   action: "get" | "put" | "delete";
   path: string;
@@ -39,7 +45,7 @@ interface SyncTask {
    * cache may replace `node.push` while the request is in flight, so the
    * response is reconciled against this, not the cached `push`.
    */
-  push?: RSItem;
+  push?: SentPush;
   /**
    * Set when another tab sharing the cache is still pushing this path. No
    * request is made; the path is picked up again once that push is done.
@@ -47,7 +53,7 @@ interface SyncTask {
   deferred?: boolean;
 }
 
-function taskFor (action: SyncTask["action"], path: SyncTask["path"], promise: SyncTask["promise"], push?: RSItem): SyncTask {
+function taskFor (action: SyncTask["action"], path: SyncTask["path"], promise: SyncTask["promise"], push?: SentPush): SyncTask {
   // Observe the response promise at creation time, so a task that is abandoned
   // before `finishTask()` awaits it (e.g. after `disconnect()`) cannot produce
   // an unhandled rejection. `finishTask()` still surfaces the failure to
@@ -564,7 +570,7 @@ export class Sync {
               node.push.contentType,
               options
             ),
-            node.push
+            { ...node.push, baseRevision: node.common?.revision }
           );
         });
       }
@@ -583,7 +589,7 @@ export class Sync {
 
           return taskFor('delete', path,
             this.rs.remote.delete(path, { ifMatch: node.common.revision }),
-            node.push
+            { ...node.push, baseRevision: node.common?.revision }
           );
         });
       }
@@ -1029,9 +1035,11 @@ export class Sync {
    * `sentPush` is the version the request actually sent. Another tab sharing
    * the cache may have replaced `node.push` while the request was in flight,
    * so the response must only apply to what was sent, and must leave a newer
-   * local edit and the other tab's push marker intact.
+   * local edit and the other tab's push marker intact. If a newer version was
+   * recorded meanwhile (e.g. another tab's push completed after this one's
+   * marker expired), a success must not replace it.
    */
-  async completePush (path: string, action: "put" | "delete", conflict: boolean, revision: string, sentPush?: RSItem): Promise<void> {
+  async completePush (path: string, action: "put" | "delete", conflict: boolean, revision: string, sentPush?: SentPush): Promise<void> {
     const nodes = await this._sessionLocal.getNodes([path]);
     this.assertCurrentSession();
 
@@ -1046,6 +1054,9 @@ export class Sync {
     if (!node) { return; }
 
     const ownsPush = isSamePush(node.push, push);
+    const superseded = !!sentPush && 'baseRevision' in sentPush &&
+                       node.common?.revision !== sentPush.baseRevision &&
+                       node.common?.revision !== revision;
 
     if (conflict) {
       log('[Sync] We have a conflict');
@@ -1059,6 +1070,13 @@ export class Sync {
       if (ownsPush) { delete node.push; }
 
       nodes[path] = this.autoMerge(node);
+    } else if (superseded) {
+      // Keep the newer version; this request's own change is out of date.
+      if (node.local && equal(node.local.body, push.body) &&
+          node.local.contentType === push.contentType) {
+        delete node.local;
+      }
+      if (ownsPush) { delete node.push; }
     } else {
       node.common = {
         revision:  revision,
@@ -1090,7 +1108,7 @@ export class Sync {
    * is given, only remove it if it is still the cached push, so a failure
    * does not clear another tab's in-flight push.
    */
-  async dealWithFailure (path: string, sentPush?: RSItem): Promise<void> {
+  async dealWithFailure (path: string, sentPush?: SentPush): Promise<void> {
     const nodes = await this._sessionLocal.getNodes([path]);
     this.assertCurrentSession();
 
@@ -1167,13 +1185,13 @@ export class Sync {
   /**
    * Handle response of executed request
    */
-  async handleResponse (path: string, action: SyncTask["action"], r: RemoteResponse, sentPush?: RSItem): Promise<boolean> {
+  async handleResponse (path: string, action: SyncTask["action"], r: RemoteResponse, sentPush?: SentPush): Promise<boolean> {
     this.assertCurrentSession();
 
     return this._sessionLocal.withLocalUpdate(() => this.handleResponseLocked(path, action, r, sentPush));
   }
 
-  private async handleResponseLocked (path: string, action: SyncTask["action"], r: RemoteResponse, sentPush?: RSItem): Promise<boolean> {
+  private async handleResponseLocked (path: string, action: SyncTask["action"], r: RemoteResponse, sentPush?: SentPush): Promise<boolean> {
     // The session may have ended while this response waited for the queue.
     this.assertCurrentSession();
 
