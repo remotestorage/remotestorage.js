@@ -421,6 +421,8 @@ abstract class CachingLayer {
     }
 
     await this.setNodes(nodes);
+    // Announce changes only once they are persisted; a failed commit rejects.
+    await this.waitForCommit();
     this._emitChangeEvents(changeEvents);
 
     return { statusCode: 200 };

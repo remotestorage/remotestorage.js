@@ -211,7 +211,11 @@ describe('Updates from several tabs sharing one cache (#1437)', function () {
     });
 
     afterEach(function () {
-      Object.defineProperty(globalThis, 'navigator', descriptor);
+      if (descriptor) {
+        Object.defineProperty(globalThis, 'navigator', descriptor);
+      } else {
+        delete globalThis.navigator;
+      }
     });
 
     it('still serializes updates within one tab', async function () {
@@ -231,9 +235,14 @@ describe('Updates from several tabs sharing one cache (#1437)', function () {
       const db = createFakeDb('rs-test-no-locks-failure', { failPuts: true });
       const tab = new IndexedDB(db);
 
+      const changes = [];
+      tab.onDiff(path => changes.push(path));
+
       let error;
       await tab.put('/foo/a', 'a', 'text/plain').catch(e => { error = e; });
       expect(error).to.equal('transaction error');
+      // Nothing was saved, so nothing is announced.
+      expect(changes).to.deep.equal([]);
     });
   });
 });
