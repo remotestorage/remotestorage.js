@@ -949,6 +949,122 @@ describe("Sync", function() {
       });
     });
 
+    describe("PUT while another tab replaced the push (#1448)", function() {
+      const path = "/foo/bar";
+      const pushB = {
+        body: { v: "Y" }, contentType: "application/json", timestamp: 1234567899999
+      };
+
+      async function getNode(rs) {
+        return (await rs.local.getNodes([path]))[path];
+      }
+
+      // Tab B edits the document and starts its own push while tab A's PUT
+      // is in flight. Both tabs share the cache.
+      async function editInOtherTab(rs) {
+        const node = await getNode(rs);
+        node.local = { body: { v: "Y" }, contentType: "application/json", timestamp: 1234567899000 };
+        node.push = { ...pushB };
+        await rs.local.setNodes({ [path]: node });
+      }
+
+      beforeEach(async function() {
+        await this.rs.local.setNodes({
+          [path]: {
+            path,
+            common: { body: { v: "v0" }, contentType: "application/json", revision: "r1" },
+            local: { body: { v: "X" }, contentType: "application/json", timestamp: 1234567891000 }
+          }
+        });
+
+        let resolvePut;
+        this.rs.remote.put = sinon.stub().returns(
+          new Promise(resolve => { resolvePut = resolve; })
+        );
+        this.task = await this.rs.sync.doTask(path);
+        this.resolvePut = resolvePut;
+      });
+
+      it("keeps the other tab's newer local edit and push when A's PUT succeeds", async function() {
+        await editInOtherTab(this.rs);
+
+        this.resolvePut({ statusCode: 200, revision: "r2" });
+        await this.rs.sync.finishTask(this.task, false);
+
+        const node = await getNode(this.rs);
+        expect(node.common.body).to.deep.equal({ v: "X" });
+        expect(node.common.revision).to.equal("r2");
+        expect(node.local.body).to.deep.equal({ v: "Y" });
+        expect(node.push).to.deep.equal(pushB);
+      });
+
+      it("re-pushes B's edit after B's conditional PUT conflicts", async function() {
+        await editInOtherTab(this.rs);
+
+        this.resolvePut({ statusCode: 200, revision: "r2" });
+        await this.rs.sync.finishTask(this.task, false);
+        await this.rs.sync.handleResponse(path, "put",
+          { statusCode: 412, revision: "r2" }, pushB);
+
+        let node = await getNode(this.rs);
+        expect(node.push).to.be.undefined;
+        expect(node.local.body).to.deep.equal({ v: "Y" });
+        expect(this.rs.sync.needsFetch(node)).to.be.true;
+
+        // The refetch returns A's version, which is already common, so B's
+        // edit stays local and is pushed again.
+        await this.rs.sync.handleResponse(path, "get",
+          { statusCode: 200, body: { v: "X" }, contentType: "application/json", revision: "r2" });
+
+        node = await getNode(this.rs);
+        expect(node.local.body).to.deep.equal({ v: "Y" });
+        expect(this.rs.sync.needsPush(node)).to.be.true;
+      });
+
+      it("clears B's push on a 412 even if the remote revision was already known", async function() {
+        await editInOtherTab(this.rs);
+        this.resolvePut({ statusCode: 200, revision: "r2" });
+        await this.rs.sync.finishTask(this.task, false);
+
+        const known = await getNode(this.rs);
+        known.remote = { revision: "r2", timestamp: 1234567899500 };
+        await this.rs.local.setNodes({ [path]: known });
+
+        await this.rs.sync.handleResponse(path, "put",
+          { statusCode: 412, revision: "r2" }, pushB);
+
+        const node = await getNode(this.rs);
+        expect(node.push).to.be.undefined;
+        expect(node.local.body).to.deep.equal({ v: "Y" });
+      });
+
+      it("does not stop sync when A's PUT conflicts after B's push completed", async function() {
+        await editInOtherTab(this.rs);
+        await this.rs.sync.handleResponse(path, "put",
+          { statusCode: 200, revision: "r2" }, pushB);
+
+        this.resolvePut({ statusCode: 412, revision: "r2" });
+        await this.rs.sync.finishTask(this.task, false);
+
+        const node = await getNode(this.rs);
+        expect(this.rs.sync.stopped).to.not.equal(true);
+        expect(node.common.body).to.deep.equal({ v: "Y" });
+        expect(node.local).to.be.undefined;
+      });
+
+      it("does not clear the other tab's push when A's PUT fails", async function() {
+        this.rs.on("error", () => {});
+        await editInOtherTab(this.rs);
+
+        this.resolvePut({ statusCode: 500 });
+        await this.rs.sync.finishTask(this.task, false);
+
+        const node = await getNode(this.rs);
+        expect(node.push).to.deep.equal(pushB);
+        expect(node.local.body).to.deep.equal({ v: "Y" });
+      });
+    });
+
     describe("PUT with conflict", function() {
       beforeEach(async function() {
         this.rs.local.setNodes({

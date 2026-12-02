@@ -34,9 +34,15 @@ interface SyncTask {
   action: "get" | "put" | "delete";
   path: string;
   promise: Promise<RemoteResponse>;
+  /**
+   * The push version this task sent (PUT/DELETE only). Another tab sharing the
+   * cache may replace `node.push` while the request is in flight, so the
+   * response is reconciled against this, not the cached `push`.
+   */
+  push?: RSItem;
 }
 
-function taskFor (action: SyncTask["action"], path: SyncTask["path"], promise: SyncTask["promise"]): SyncTask {
+function taskFor (action: SyncTask["action"], path: SyncTask["path"], promise: SyncTask["promise"], push?: RSItem): SyncTask {
   // Observe the response promise at creation time, so a task that is abandoned
   // before `finishTask()` awaits it (e.g. after `disconnect()`) cannot produce
   // an unhandled rejection. `finishTask()` still surfaces the failure to
@@ -44,7 +50,18 @@ function taskFor (action: SyncTask["action"], path: SyncTask["path"], promise: S
   promise.catch(() => {
     // Intentionally empty: only here to mark the rejection as observed.
   });
-  return { action, path, promise };
+  return push ? { action, path, promise, push } : { action, path, promise };
+}
+
+/**
+ * Whether two push versions are the same one, i.e. a response for `a` also
+ * acknowledges `b`.
+ */
+function isSamePush (a: RSItem | undefined, b: RSItem | undefined): boolean {
+  return !!a && !!b &&
+         a.timestamp === b.timestamp &&
+         a.contentType === b.contentType &&
+         equal(a.body, b.body);
 }
 
 const SESSION_ENDED_MESSAGE = 'Sync session ended before the request could be fulfilled.';
@@ -82,7 +99,8 @@ function hasNoRemoteChanges (node: RSNode): boolean {
     return false;
   }
   return (node.common.body === undefined && node.remote.body === false) ||
-         (node.remote.body === node.common.body &&
+         ((node.remote.body === node.common.body ||
+           equal(node.remote.body, node.common.body)) &&
           node.remote.contentType === node.common.contentType);
 }
 
@@ -508,7 +526,8 @@ export class Sync {
               node.push.body as XMLHttpRequestBodyInit,
               node.push.contentType,
               options
-            )
+            ),
+            node.push
           );
         });
       }
@@ -521,7 +540,8 @@ export class Sync {
 
           if (hasCommonRevision(node)) {
             return taskFor('delete', path,
-              this.rs.remote.delete(path, { ifMatch: node.common.revision })
+              this.rs.remote.delete(path, { ifMatch: node.common.revision }),
+              node.push
             );
           } else { // Ascertain current common or remote revision first
             return taskFor('get', path, this.rs.remote.get(path));
@@ -966,17 +986,27 @@ export class Sync {
 
   /**
    * Handle successful PUT or DELETE request
+   *
+   * `sentPush` is the version the request actually sent. Another tab sharing
+   * the cache may have replaced `node.push` while the request was in flight,
+   * so the response must only apply to what was sent, and must leave a newer
+   * local edit and the other tab's push marker intact.
    */
-  async completePush (path: string, action: "put" | "delete", conflict: boolean, revision: string): Promise<void> {
+  async completePush (path: string, action: "put" | "delete", conflict: boolean, revision: string, sentPush?: RSItem): Promise<void> {
     const nodes = await this._sessionLocal.getNodes([path]);
     this.assertCurrentSession();
 
     const node = nodes[path];
+    const push = sentPush || (node && node.push);
 
-    if (!node.push) {
+    if (!push) {
       this.stopped = true;
       throw new Error('completePush called but no push version!');
     }
+    // The node was removed (e.g. flushed after another tab's DELETE).
+    if (!node) { return; }
+
+    const ownsPush = isSamePush(node.push, push);
 
     if (conflict) {
       log('[Sync] We have a conflict');
@@ -986,8 +1016,8 @@ export class Sync {
           revision:  revision || 'conflict',
           timestamp: this.now()
         };
-        delete node.push;
       }
+      if (ownsPush) { delete node.push; }
 
       nodes[path] = this.autoMerge(node);
     } else {
@@ -997,22 +1027,19 @@ export class Sync {
       };
 
       if (action === 'put') {
-        node.common.body = node.push.body;
-        node.common.contentType = node.push.contentType;
+        node.common.body = push.body;
+        node.common.contentType = push.contentType;
 
-        if (equal(node.local.body, node.push.body) &&
-            node.local.contentType === node.push.contentType) {
+        if (node.local && equal(node.local.body, push.body) &&
+            node.local.contentType === push.contentType) {
           delete node.local;
         }
-
-        delete node.push;
-      } else if (action === 'delete') {
-        if (node.local.body === false) { // No new local changes since push; flush it.
-          nodes[path] = undefined;
-        } else {
-          delete node.push;
-        }
+      } else if (action === 'delete' && (!node.local || node.local.body === false)) {
+        // No new local changes since push; flush it.
+        nodes[path] = undefined;
       }
+
+      if (nodes[path] && ownsPush) { delete node.push; }
     }
 
     this.assertCurrentSession();
@@ -1020,13 +1047,15 @@ export class Sync {
   }
 
   /**
-   * Remove push item from cached nodes that failed to sync
+   * Remove push item from cached nodes that failed to sync. When `sentPush`
+   * is given, only remove it if it is still the cached push, so a failure
+   * does not clear another tab's in-flight push.
    */
-  async dealWithFailure (path: string): Promise<void> {
+  async dealWithFailure (path: string, sentPush?: RSItem): Promise<void> {
     const nodes = await this._sessionLocal.getNodes([path]);
     this.assertCurrentSession();
 
-    if (nodes[path]) {
+    if (nodes[path] && (!sentPush || isSamePush(nodes[path].push, sentPush))) {
       delete nodes[path].push;
       return this._sessionLocal.setNodes(this.flush(nodes));
     }
@@ -1099,13 +1128,13 @@ export class Sync {
   /**
    * Handle response of executed request
    */
-  async handleResponse (path: string, action: SyncTask["action"], r: RemoteResponse): Promise<boolean> {
+  async handleResponse (path: string, action: SyncTask["action"], r: RemoteResponse, sentPush?: RSItem): Promise<boolean> {
     this.assertCurrentSession();
 
-    return this._sessionLocal.withLocalUpdate(() => this.handleResponseLocked(path, action, r));
+    return this._sessionLocal.withLocalUpdate(() => this.handleResponseLocked(path, action, r, sentPush));
   }
 
-  private async handleResponseLocked (path: string, action: SyncTask["action"], r: RemoteResponse): Promise<boolean> {
+  private async handleResponseLocked (path: string, action: SyncTask["action"], r: RemoteResponse, sentPush?: RSItem): Promise<boolean> {
     // The session may have ended while this response waited for the queue.
     this.assertCurrentSession();
 
@@ -1115,7 +1144,7 @@ export class Sync {
       if (action === 'get') {
         return this.handleGetResponse(path, status, r.body, r.contentType, r.revision);
       } else if (action === 'put' || action === 'delete') {
-        return this.completePush(path, action, status.conflict, r.revision).then(function () {
+        return this.completePush(path, action, status.conflict, r.revision, sentPush).then(function () {
           return true;
         });
       } else {
@@ -1132,7 +1161,7 @@ export class Sync {
         error = new Error('HTTP response code ' + status.statusCode + ' received.');
       }
 
-      return this.dealWithFailure(path).then(() => {
+      return this.dealWithFailure(path, sentPush).then(() => {
         this.rs._emit('error', error);
         throw error;
       });
@@ -1225,7 +1254,7 @@ export class Sync {
     }
 
     try {
-      const completed = await this.handleResponse(task.path, task.action, res);
+      const completed = await this.handleResponse(task.path, task.action, res, task.push);
       // The session may have been replaced during the final cache write.
       if (!this.isCurrentSession()) {
         this.discardStaleTask(task);

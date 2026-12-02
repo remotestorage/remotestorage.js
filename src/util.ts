@@ -114,14 +114,14 @@ export const equal = (a: any, b: any, seen = []): boolean => {
   } else {
     // Check that keys from a exist in b
     for (key in a) {
-      if (a.hasOwnProperty(key) && !(key in b)) {
+      if (Object.prototype.hasOwnProperty.call(a, key) && !(key in b)) {
         return false;
       }
     }
 
     // Check that keys from b exist in a, and compare the values
     for (key in b) {
-      if (!b.hasOwnProperty(key)) {
+      if (!Object.prototype.hasOwnProperty.call(b, key)) {
         continue;
       }
 

@@ -91,6 +91,12 @@ describe('util', () => {
       expect(equal({key: null}, {key: null})).to.equal(true);
     });
 
+    it('compares objects that have a hasOwnProperty key', () => {
+      const equal = util.equal;
+      expect(equal({ hasOwnProperty: 0 }, { hasOwnProperty: 0 })).to.equal(true);
+      expect(equal({ hasOwnProperty: 0 }, { hasOwnProperty: 1 })).to.equal(false);
+    });
+
     it('clones objects deeply', () => {
       const deepClone = util.deepClone;
       const obj = { str: 'a', i: 0, b: true };
