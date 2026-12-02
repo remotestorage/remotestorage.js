@@ -327,7 +327,7 @@ describe("Authorize", () => {
       expect(document.location.search).to.equal('?code=app&state=dashboard');
     });
 
-    it("keeps an app query-string parameter named 'code' when there is no PKCE transaction", () => {
+    it("keeps an app query-string parameter named 'code' and the app hash when there is no PKCE transaction", () => {
       const rs = new RemoteStorage();
       const mockRemote = new MockRemote(rs);
       mockRemote.on = () => {};
@@ -335,12 +335,15 @@ describe("Authorize", () => {
       rs.remote = mockRemote;
       rs.setBackend(undefined);
       // No stored transaction, so rs.js can't tell whether this is its callback
-      document.location.href = 'https://example.com/app/?code=INVITE123&state=dashboard';
+      document.location.href = 'https://example.com/app/?code=INVITE123&state=dashboard#/notes/42';
       Authorize._rs_init(rs);
+
+      expect(document.location.hash).to.equal('#/notes/42');
 
       rs._handlers['features-loaded'][0]();
 
       expect(document.location.search).to.equal('?code=INVITE123&state=dashboard');
+      expect(document.location.hash).to.equal('#/notes/42');
     });
 
     it("when it sees a code but no code verifier, doesn't call remote.configure()", async () => {
@@ -610,6 +613,28 @@ describe("Authorize", () => {
         expect(document.location.hash).to.equal('#/notes/42');
       });
 
+      it("leaves the OAuth parameters in place when the History API is unavailable", async () => {
+        storeTransaction();
+        document.location.href = `https://example.org/app/?code=c0de&state=${STATE}`;
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        const { rs, settled } = setUp();
+        const originalHistory = globalThis.history;
+        delete globalThis.history;
+
+        try {
+          rs._handlers['features-loaded'][0]();
+          await settled;
+
+          // Navigating instead would lose the code before it can be exchanged
+          expect(document.location.search).to.equal(`?code=c0de&state=${STATE}`);
+        } finally {
+          globalThis.history = originalHistory;
+        }
+      });
+
       // The state checks run before any request, so these need no waiting
       it("rejects a mismatched state without exchanging the code", () => {
         storeTransaction('#/notes/42');
@@ -648,6 +673,7 @@ describe("Authorize", () => {
 
         expect(() => rs._handlers['features-loaded'][0]()).to.throw('access denied');
 
+        expect(document.location.search).to.equal('');
         expect(document.location.hash).to.equal('#/notes/42');
         expectNoTransaction();
       });

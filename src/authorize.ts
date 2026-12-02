@@ -79,25 +79,8 @@ const AUTH_QUERY_PARAMS = [
   'refresh_token'
 ];
 
-/**
- * Remove the OAuth callback parameters from the query string, keeping any
- * unrelated ones. `replaceState` is used so no history entry is added and the
- * page is not reloaded (assigning to `location.search` would do both). When the
- * History API is unavailable the URL is left as is, rather than navigating and
- * losing the code before it can be exchanged.
- */
-function stripAuthQueryParams (): void {
-  if (typeof history === 'undefined' || typeof history.replaceState !== 'function') {
-    return;
-  }
-
-  let url: URL;
-  try {
-    url = new URL(Authorize.getLocation().href);
-  } catch {
-    return;
-  }
-
+/** Delete the OAuth callback parameters from `url`; returns whether any were removed. */
+function removeAuthQueryParams (url: URL): boolean {
   let changed = false;
   for (const key of AUTH_QUERY_PARAMS) {
     if (url.searchParams.has(key)) {
@@ -105,7 +88,29 @@ function stripAuthQueryParams (): void {
       changed = true;
     }
   }
-  if (!changed) { return; }
+  return changed;
+}
+
+/**
+ * Remove the OAuth callback parameters from the query string of `href`, keeping
+ * any unrelated ones. `replaceState` is used so no history entry is added and
+ * the page is not reloaded (assigning to `location.search` would do both). When
+ * the History API is unavailable the URL is left as is, rather than navigating
+ * and losing the code before it can be exchanged.
+ */
+function stripAuthQueryParams (href: string): void {
+  if (typeof history === 'undefined' || typeof history.replaceState !== 'function') {
+    return;
+  }
+
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return;
+  }
+
+  if (!removeAuthQueryParams(url)) { return; }
 
   try {
     history.replaceState(history.state, '', url.href);
@@ -508,7 +513,11 @@ export class Authorize {
       hasAuthCallbackParams(extractQueryParams());
     let location: Location;
 
-    if (hasCallbackParams) {
+    // Only the fragment carries the implicit flow's token, which must go right
+    // away. The query (code flow) belongs to the app until a matching PKCE
+    // transaction proves it is our callback, so an app parameter that merely
+    // shares an OAuth name must not cost the app its hash route.
+    if (hasFragmentCallbackParams) {
       location = Authorize.getLocation();
       location.hash = '';
     }
@@ -545,7 +554,7 @@ export class Authorize {
       // still find the code so the transaction can complete the exchange on the
       // next load.
       if (hasQueryCallbackParams) {
-        stripAuthQueryParams();
+        stripAuthQueryParams(Authorize.getLocation().href);
       }
       restoreAppState(transaction);
       if (state !== transaction.state) {
@@ -576,7 +585,7 @@ export class Authorize {
         const transaction = Authorize.takePkceTransaction();
         if (transaction?.state === params.state) {
           if (hasQueryCallbackParams) {
-            stripAuthQueryParams();
+            stripAuthQueryParams(Authorize.getLocation().href);
           }
           restoreAppState(transaction);
         }
