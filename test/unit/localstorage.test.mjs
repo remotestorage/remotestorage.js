@@ -20,6 +20,17 @@ function seedCache() {
   );
 }
 
+// Store a connected WireClient session so the next RemoteStorage() starts as a
+// restored session and emits `ready`/`connected` during feature loading.
+function seedSession() {
+  localStorage.setItem(WIRECLIENT_SETTINGS_KEY, JSON.stringify({
+    userAddress: 'user@example.com',
+    href: 'https://storage.example.com/user/',
+    storageApi: 'draft-dejong-remotestorage-02',
+    token: 'access-token'
+  }));
+}
+
 describe('LocalStorage', function() {
   beforeEach(function() {
     localStorage.clear();
@@ -84,12 +95,7 @@ describe('LocalStorage', function() {
     it('removes the cache entries when disconnecting from a ready handler', async function() {
       // A restored session: the stored WireClient settings make the remote
       // connected, so `ready` fires during feature loading.
-      localStorage.setItem(WIRECLIENT_SETTINGS_KEY, JSON.stringify({
-        userAddress: 'user@example.com',
-        href: 'https://storage.example.com/user/',
-        storageApi: 'draft-dejong-remotestorage-02',
-        token: 'access-token'
-      }));
+      seedSession();
       seedCache();
       localStorage.setItem('unrelated', 'keep-me');
 
@@ -111,12 +117,7 @@ describe('LocalStorage', function() {
     });
 
     it('removes the cache entries when disconnecting from a connected handler', async function() {
-      localStorage.setItem(WIRECLIENT_SETTINGS_KEY, JSON.stringify({
-        userAddress: 'user@example.com',
-        href: 'https://storage.example.com/user/',
-        storageApi: 'draft-dejong-remotestorage-02',
-        token: 'access-token'
-      }));
+      seedSession();
       seedCache();
       localStorage.setItem('unrelated', 'keep-me');
 
@@ -137,13 +138,44 @@ describe('LocalStorage', function() {
       expect(localStorage.getItem('unrelated')).to.equal('keep-me');
     });
 
+    it('emits ready again after disconnecting from a ready handler', async function() {
+      seedSession();
+
+      const rs = new RemoteStorage();
+      let firstReady = true;
+      let resolveSecondReady;
+      const secondReady = new Promise((resolve) => { resolveSecondReady = resolve; });
+
+      rs.on('ready', () => {
+        if (firstReady) {
+          firstReady = false;
+          rs.disconnect();
+          // `disconnect()` clears the stored credentials, so the fresh session
+          // starts anonymous. Reconnect it once it has loaded, proving that
+          // `ready` still fires after the re-initialization.
+          rs.on('features-loaded', () => {
+            rs.remote.configure({
+              userAddress: 'user@example.com',
+              href: 'https://storage.example.com/user/',
+              storageApi: 'draft-dejong-remotestorage-02',
+              token: 'access-token'
+            });
+          });
+        } else {
+          resolveSecondReady();
+        }
+      });
+
+      const result = await Promise.race([
+        secondReady.then(() => 'ready-again'),
+        new Promise((resolve) => setTimeout(() => resolve('timeout'), 1000))
+      ]);
+
+      expect(result).to.equal('ready-again');
+    });
+
     it('settles an operation queued before ready when disconnecting from a ready handler', async function() {
-      localStorage.setItem(WIRECLIENT_SETTINGS_KEY, JSON.stringify({
-        userAddress: 'user@example.com',
-        href: 'https://storage.example.com/user/',
-        storageApi: 'draft-dejong-remotestorage-02',
-        token: 'access-token'
-      }));
+      seedSession();
 
       const rs = new RemoteStorage();
       // Queued on the pending get/put/delete wrappers before the features load.
@@ -170,12 +202,7 @@ describe('LocalStorage', function() {
     });
 
     it('settles a queued operation when disconnect cleanup is asynchronous', async function() {
-      localStorage.setItem(WIRECLIENT_SETTINGS_KEY, JSON.stringify({
-        userAddress: 'user@example.com',
-        href: 'https://storage.example.com/user/',
-        storageApi: 'draft-dejong-remotestorage-02',
-        token: 'access-token'
-      }));
+      seedSession();
 
       const rs = new RemoteStorage();
       const queued = rs.get('/notes/private.txt');
@@ -200,6 +227,31 @@ describe('LocalStorage', function() {
       ]);
 
       expect(result).to.equal('settled');
+    });
+  });
+
+  describe('featuresLoaded() generation guard', function() {
+    it('captures the generation at scheduling time, not when the timer fires', async function() {
+      const rs = new RemoteStorage();
+      await new Promise((resolve) => rs.on('features-loaded', resolve));
+
+      // Intercept the (re-)scheduled run and record the generation it carries.
+      const scheduled = [];
+      rs.featuresLoaded = (generation) => { scheduled.push(generation); };
+
+      // Simulate the "all features done" edge under a known generation.
+      rs.featureModules = { Only: {} };
+      rs.featuresDone = 0;
+      rs._initGeneration = 7;
+
+      rs.featureDone();
+      // A disconnect() lands before the scheduled timer fires. Reading the
+      // generation at fire time would make the stale run think it is current.
+      rs._initGeneration = 99;
+
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(scheduled).to.deep.equal([7]);
     });
   });
 });
