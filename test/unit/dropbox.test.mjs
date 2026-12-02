@@ -14,7 +14,7 @@ import Dropbox from "../../build/dropbox.js";
 import InMemoryStorage from '../../build/inmemorystorage.js';
 import { RemoteStorage } from '../../build/remotestorage.js';
 import { Sync } from '../../build/sync.js';
-import {expectedPKCECodeChallenge} from "../helpers/expectedCodeChallenge.mjs";
+import {expectedPKCECodeChallenge} from "../helpers/expected-code-challenge.mjs";
 
 const SETTINGS_KEY = 'remotestorage:dropbox';
 const ACCOUNT_URL = 'https://api.dropboxapi.com/2/users/get_current_account';
@@ -238,9 +238,14 @@ describe('Dropbox backend', () => {
       // A fresh, disconnected Dropbox; beforeEach() configured a token
       dropbox.token = undefined;
       dropbox.connected = false;
-      // Stub the storage/redirect so the test needs no sessionStorage or location
+      // Stub the storage, redirect and location, so the test needs neither
+      // sessionStorage nor a real document.location
       const saveStub = sandbox.stub(Authorize, 'savePkceTransaction');
       const authorizeStub = sandbox.stub(Authorize, 'authorize');
+      sandbox.stub(Authorize, 'getLocation').returns({
+        origin: 'https://app.example',
+        pathname: '/'
+      });
 
       await dropbox.connect();
 
@@ -267,7 +272,7 @@ describe('Dropbox backend', () => {
       expect(options.token_access_type).to.equal('offline');
     });
 
-    it("hooks into the sync cycle without redirecting when a token is already present", async () => {
+    it("makes Dropbox the active remote without redirecting when a token is already present", async () => {
       dropbox.connected = false;
       const saveStub = sandbox.stub(Authorize, 'savePkceTransaction');
       const authorizeStub = sandbox.stub(Authorize, 'authorize');

@@ -1,7 +1,7 @@
 import 'mocha';
 import { expect } from 'chai';
 import * as util from '../../build/util.js';
-import { expectedPKCECodeChallenge } from '../helpers/expectedCodeChallenge.mjs';
+import { expectedPKCECodeChallenge } from '../helpers/expected-code-challenge.mjs';
 
 function stringToArrayBuffer(str) {
   const buf = new ArrayBuffer(str.length * 2);
