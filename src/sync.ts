@@ -40,6 +40,11 @@ interface SyncTask {
    * response is reconciled against this, not the cached `push`.
    */
   push?: RSItem;
+  /**
+   * Set when another tab sharing the cache is still pushing this path. No
+   * request is made; the path is picked up again once that push is done.
+   */
+  deferred?: boolean;
 }
 
 function taskFor (action: SyncTask["action"], path: SyncTask["path"], promise: SyncTask["promise"], push?: RSItem): SyncTask {
@@ -353,7 +358,7 @@ export class Sync {
           this.addTask(node.path);
           num++;
         }
-      } else if (this.needsFetch(node) &&
+      } else if (this.needsFetch(node) && !this.waitsForPendingPush(node) &&
                  this.rs.access.checkPathPermission(node.path, 'r')) {
         this.addTask(node.path);
         num++;
@@ -402,9 +407,31 @@ export class Sync {
     if (this.inConflict(node)) {
       return false;
     }
-    if (node.local && !node.push) {
+    if (node.local && !this.hasPendingPush(node)) {
       return true;
     }
+  }
+
+  /**
+   * Whether the node has a push marker whose push may still be in flight.
+   * Each request times out after `config.requestTimeout`; a push can take a
+   * few requests (a token refresh and retry, or a lookup before the write).
+   * An older marker was left behind (e.g. by a closed tab) and may be
+   * replaced.
+   */
+  hasPendingPush (node: RSNode): boolean {
+    return !!node.push &&
+           this.now() - (node.push.timestamp || 0) < 3 * config.requestTimeout;
+  }
+
+  /**
+   * Whether a local change must wait for another tab's push of this node to
+   * finish. Replacing its marker, or fetching the revision it is creating,
+   * would let that push's result discard the local change.
+   */
+  waitsForPendingPush (node: RSNode): boolean {
+    return (this.needsRemotePut(node) || this.needsRemoteDelete(node)) &&
+           this.hasPendingPush(node);
   }
 
   needsRemotePut (node: RSNode): boolean {
@@ -500,6 +527,11 @@ export class Sync {
       if (typeof(node) === 'undefined') {
         return taskFor('get', path, this.rs.remote.get(path));
       }
+      // Another tab sharing this cache is pushing this path; wait for it.
+      // `collectDiffTasks` picks the path up again once that push is done.
+      else if (this.waitsForPendingPush(node)) {
+        return { action: undefined, path, promise: Promise.resolve(undefined), deferred: true };
+      }
       // Fetch known-stale child:
       else if (isStaleChild(node)) {
         return taskFor('get', path, this.rs.remote.get(path));
@@ -533,19 +565,21 @@ export class Sync {
       }
       // Push DELETE:
       else if (this.needsRemoteDelete(node)) {
+        if (!hasCommonRevision(node)) {
+          // Ascertain current common or remote revision first. This is not a
+          // push, so leave no push marker for other tabs to wait on.
+          return taskFor('get', path, this.rs.remote.get(path));
+        }
+
         node.push = { body: false, timestamp: this.now() };
 
         return this._sessionLocal.setNodes(this.flush(nodes)).then(() => {
           this.assertCurrentSession();
 
-          if (hasCommonRevision(node)) {
-            return taskFor('delete', path,
-              this.rs.remote.delete(path, { ifMatch: node.common.revision }),
-              node.push
-            );
-          } else { // Ascertain current common or remote revision first
-            return taskFor('get', path, this.rs.remote.get(path));
-          }
+          return taskFor('delete', path,
+            this.rs.remote.delete(path, { ifMatch: node.common.revision }),
+            node.push
+          );
         });
       }
       // Conditional refresh:
@@ -1222,7 +1256,7 @@ export class Sync {
       return;
     }
 
-    if (task.action === undefined) {
+    if (task.action === undefined && !task.deferred) {
       delete this._running[task.path];
       return;
     }
@@ -1254,7 +1288,8 @@ export class Sync {
     }
 
     try {
-      const completed = await this.handleResponse(task.path, task.action, res, task.push);
+      const completed = task.deferred ||
+        await this.handleResponse(task.path, task.action, res, task.push);
       // The session may have been replaced during the final cache write.
       if (!this.isCurrentSession()) {
         this.discardStaleTask(task);

@@ -959,8 +959,9 @@ describe("Sync", function() {
         return (await rs.local.getNodes([path]))[path];
       }
 
-      // Tab B edits the document and starts its own push while tab A's PUT
-      // is in flight. Both tabs share the cache.
+      // Tab B edits the document and replaces tab A's push marker with its
+      // own while A's PUT is still in flight (B only does that once A's
+      // marker looks stale). Both tabs share the cache.
       async function editInOtherTab(rs) {
         const node = await getNode(rs);
         node.local = { body: { v: "Y" }, contentType: "application/json", timestamp: 1234567899000 };
@@ -983,6 +984,100 @@ describe("Sync", function() {
         );
         this.task = await this.rs.sync.doTask(path);
         this.resolvePut = resolvePut;
+      });
+
+      it("defers B's push while A's is in flight, then pushes B's edit after it", async function() {
+        // Tab B edits the document; A's push marker is still fresh.
+        const edited = await getNode(this.rs);
+        edited.local = { body: { v: "Y" }, contentType: "application/json", timestamp: 1234567899000 };
+        await this.rs.local.setNodes({ [path]: edited });
+
+        const taskB = await this.rs.sync.doTask(path);
+        expect(taskB.deferred).to.equal(true);
+        expect(this.rs.remote.put.callCount).to.equal(1);
+        expect((await getNode(this.rs)).push.body).to.deep.equal({ v: "X" });
+
+        // A's PUT completes even after B handled its own task.
+        this.resolvePut({ statusCode: 200, revision: "r2" });
+        await this.rs.sync.finishTask(this.task, false);
+
+        const node = await getNode(this.rs);
+        expect(node.common.body).to.deep.equal({ v: "X" });
+        expect(node.local.body).to.deep.equal({ v: "Y" });
+        expect(node.push).to.be.undefined;
+        expect(this.rs.sync.needsPush(node)).to.be.true;
+
+        this.rs.remote.put = sinon.stub().resolves({ statusCode: 200, revision: "r3" });
+        await this.rs.sync.doTask(path);
+        expect(this.rs.remote.put.firstCall.args[1]).to.deep.equal({ v: "Y" });
+        expect(this.rs.remote.put.firstCall.args[3]).to.deep.equal({ ifMatch: "r2" });
+      });
+
+      it("does not refetch a document another tab is still pushing", async function() {
+        // B edits the document, and a folder refresh already saw the
+        // revision A's PUT created.
+        const edited = await getNode(this.rs);
+        edited.local = { body: { v: "Y" }, contentType: "application/json", timestamp: 1234567899000 };
+        edited.remote = { revision: "r2", timestamp: 1234567899500 };
+        await this.rs.local.setNodes({ [path]: edited });
+
+        this.rs.remote.get = sinon.stub().resolves({
+          statusCode: 200, body: { v: "X" }, contentType: "application/json", revision: "r2"
+        });
+        const taskB = await this.rs.sync.doTask(path);
+        expect(taskB.deferred).to.equal(true);
+        expect(this.rs.remote.get.called).to.be.false;
+        await this.rs.sync.collectDiffTasks();
+        expect(this.rs.sync._tasks).to.deep.equal({});
+
+        // Once A's PUT is recorded, the refetch keeps B's edit.
+        this.resolvePut({ statusCode: 200, revision: "r2" });
+        await this.rs.sync.finishTask(this.task, false);
+        const task = await this.rs.sync.doTask(path);
+        expect(task.action).to.equal("get");
+        await this.rs.sync.handleResponse(path, "get", await task.promise);
+
+        const node = await getNode(this.rs);
+        expect(node.local.body).to.deep.equal({ v: "Y" });
+        expect(this.rs.sync.needsPush(node)).to.be.true;
+      });
+
+      it("leaves no push marker when a delete first fetches the revision", async function() {
+        const deletePath = "/foo/unknown";
+        await this.rs.local.setNodes({
+          [deletePath]: { path: deletePath, common: {}, local: { body: false, timestamp: 1234567891000 } }
+        });
+        this.rs.remote.get = sinon.stub().resolves({ statusCode: 404 });
+
+        const task = await this.rs.sync.doTask(deletePath);
+
+        expect(task.action).to.equal("get");
+        expect((await this.rs.local.getNodes([deletePath]))[deletePath].push).to.be.undefined;
+      });
+
+      it("finishes a deferred task without a request and without re-queueing it", async function() {
+        const callback = sinon.spy();
+        this.rs.sync.addTask(path, callback);
+        const done = new Promise(resolve => this.rs.on("sync-done", resolve));
+
+        const taskB = await this.rs.sync.doTask(path);
+        await this.rs.sync.finishTask(taskB);
+
+        expect(await done).to.deep.equal({ completed: true });
+        expect(callback.calledOnce).to.be.true;
+        expect(this.rs.sync._tasks).to.deep.equal({});
+        expect(this.rs.remote.put.callCount).to.equal(1);
+      });
+
+      it("replaces a push marker that outlived any push", async function() {
+        const node = await getNode(this.rs);
+        node.push.timestamp = this.rs.sync.now() - 90001;
+        await this.rs.local.setNodes({ [path]: node });
+        expect(this.rs.sync.needsPush(node)).to.be.true;
+
+        const task = await this.rs.sync.doTask(path);
+        expect(task.deferred).to.be.undefined;
+        expect(this.rs.remote.put.callCount).to.equal(2);
       });
 
       it("keeps the other tab's newer local edit and push when A's PUT succeeds", async function() {
