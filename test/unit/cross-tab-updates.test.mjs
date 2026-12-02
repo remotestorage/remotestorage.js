@@ -244,5 +244,29 @@ describe('Updates from several tabs sharing one cache (#1437)', function () {
       // Nothing was saved, so nothing is announced.
       expect(changes).to.deep.equal([]);
     });
+
+    it('does not announce a flush that failed to commit', async function () {
+      const db = createFakeDb('rs-test-no-locks-flush-failure');
+      const tab = new IndexedDB(db);
+      await tab.setNodes({
+        '/foo/a': { path: '/foo/a', common: { body: 'old' }, local: { body: 'new' } }
+      });
+      await tab.waitForCommit();
+
+      const changes = [];
+      tab.on('change', change => changes.push(change));
+      db.failPuts = true;
+
+      const changeEvents = config.changeEvents;
+      config.changeEvents = { ...changeEvents, local: true };
+      let error;
+      try {
+        await tab.flush('/foo/a').catch(e => { error = e; });
+      } finally {
+        config.changeEvents = changeEvents;
+      }
+      expect(error).to.equal('transaction error');
+      expect(changes).to.deep.equal([]);
+    });
   });
 });

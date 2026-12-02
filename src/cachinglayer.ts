@@ -326,12 +326,13 @@ abstract class CachingLayer {
   private _flush(path: string): Promise<void> {
     return this._getAllDescendentPaths(path).then((paths: string[]) => {
       return this.getNodes(paths);
-    }).then((nodes: RSNodes) => {
+    }).then(async (nodes: RSNodes) => {
+      const changes: ChangeObj[] = [];
       for (const nodePath in nodes) {
         const node = nodes[nodePath];
 
         if (node && node.common && node.local) {
-          this.emitChange({
+          changes.push({
             path: node.path,
             origin: 'local',
             oldValue: (node.local.body === false ? undefined : node.local.body),
@@ -341,7 +342,10 @@ abstract class CachingLayer {
         nodes[nodePath] = undefined;
       }
 
-      return this.setNodes(nodes);
+      await this.setNodes(nodes);
+      // Announce changes only once they are persisted; a failed commit rejects.
+      await this.waitForCommit();
+      changes.forEach(change => this.emitChange(change));
     });
   }
 
