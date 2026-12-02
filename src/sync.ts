@@ -94,6 +94,19 @@ function mergeMutualDeletion (node: RSNode): RSNode {
   return node;
 }
 
+function isLocallyVisible (node: RSNode): boolean {
+  const latest = node && (node.local || node.common);
+  if (!latest) { return false; }
+
+  return isFolder(node.path) ?
+    Object.values(latest.itemsMap || {}).some(item => item === true) :
+    latest.body !== undefined && latest.body !== false;
+}
+
+function hasListing (node: RSNode): boolean {
+  return !!(node.local?.itemsMap || node.common?.itemsMap);
+}
+
 function handleVisibility (env, rs): void {
   function handleChange (isForeground): void {
     const oldValue = rs.getCurrentSyncInterval();
@@ -455,6 +468,10 @@ export class Sync {
    * Sync one path
    */
   async doTask (path: string): Promise<SyncTask> {
+    return this._sessionLocal.withLocalUpdate(() => this.doTaskLocked(path));
+  }
+
+  private async doTaskLocked (path: string): Promise<SyncTask> {
     return this._sessionLocal.getNodes([path]).then((nodes: RSNodes) => {
       // The session may have been replaced while the cache lookup was in
       // flight; do not act on it against the replacement session.
@@ -675,16 +692,78 @@ export class Sync {
   }
 
   async updateCommonTimestamp (path: string, revision: string): Promise<void> {
-    return this._sessionLocal.getNodes([path]).then((nodes: RSNodes) => {
-      this.assertCurrentSession();
+    const nodes = await this._sessionLocal.getNodes([path]);
+    this.assertCurrentSession();
 
-      if (nodes[path] &&
-          nodes[path].common &&
-          nodes[path].common.revision === revision) {
-        nodes[path].common.timestamp = this.now();
+    if (nodes[path] &&
+        nodes[path].common &&
+        nodes[path].common.revision === revision) {
+      nodes[path].common.timestamp = this.now();
+    }
+
+    // An uncached node says nothing about its visibility; leave listings alone.
+    if (nodes[path]) {
+      await this.updateParentListings(path, nodes[path]);
+      this.assertCurrentSession();
+    }
+    await this._sessionLocal.setNodes(this.flush(nodes));
+  }
+
+  /**
+   * Make merged children visible through every cached ancestor listing.
+   * Folder entries must reflect visible descendants, not just a remote GET:
+   * their local map may still contain deletions or unfetched children.
+   */
+  private async updateParentListings (path: string, node: RSNode): Promise<void> {
+    const paths = pathsFromRoot(path);
+    if (paths.length === 1) { return; }
+
+    const nodes = await this._sessionLocal.getNodes(paths.slice(1));
+    this.assertCurrentSession();
+    const changedNodes: RSNodes = {};
+    let childVisible = isLocallyVisible(node);
+    // Whether the child's visibility was read from its own listing. A folder
+    // that is uncached, or cached without a listing yet, may still hold
+    // unfetched items, so it is never removed.
+    let childKnown = !node || isDocument(path) || hasListing(node);
+
+    for (let i = 1; i < paths.length; i++) {
+      const parentNode = nodes[paths[i]];
+      // Uncached intermediate folders do not hide a known visible descendant.
+      if (!parentNode) {
+        childKnown = false;
+        continue;
       }
-      return this._sessionLocal.setNodes(this.flush(nodes));
-    });
+
+      const childPath = paths[i - 1];
+      const itemName = childPath.substring(paths[i].length);
+      if (parentNode.local?.itemsMap) {
+        let changed = false;
+
+        if (childVisible) {
+          if (parentNode.local.itemsMap[itemName] !== true) {
+            parentNode.local.itemsMap[itemName] = true;
+            changed = true;
+          }
+        } else if (childKnown && parentNode.local.itemsMap[itemName]) {
+          delete parentNode.local.itemsMap[itemName];
+          changed = true;
+        }
+
+        if (equal(parentNode.local.itemsMap, parentNode.common.itemsMap)) {
+          delete parentNode.local;
+          changed = true;
+        }
+
+        if (changed) {
+          changedNodes[paths[i]] = parentNode;
+        }
+      }
+      childVisible = isLocallyVisible(parentNode);
+      childKnown = hasListing(parentNode);
+    }
+
+    await this._sessionLocal.setNodes(this.flush(changedNodes));
   }
 
   /**
@@ -838,21 +917,9 @@ export class Sync {
    * Complete a successful GET request
    */
   async completeFetch (path: string, bodyOrItemsMap: RSItem["body"], contentType: string, revision: string): Promise<any> {
-    let paths: string[];
-    let parentPath: string;
-    const pathsFromRootArr = pathsFromRoot(path);
-
-    if (isFolder(path)) {
-      paths = [path];
-    } else {
-      parentPath = pathsFromRootArr[1];
-      paths = [path, parentPath];
-    }
-
-    const nodes = await this._sessionLocal.getNodes(paths);
+    const nodes = await this._sessionLocal.getNodes([path]);
     this.assertCurrentSession();
 
-    const parentNode: RSNode = nodes[parentPath];
     const missingChildren = {};
     let node: RSNode = nodes[path];
     let itemName: string;
@@ -890,24 +957,6 @@ export class Sync {
     } else {
       node.remote.body = bodyOrItemsMap;
       node.remote.contentType = contentType;
-
-      if (parentNode && parentNode.local && parentNode.local.itemsMap) {
-        itemName = path.substring(parentPath.length);
-
-        if (bodyOrItemsMap !== false) {
-          parentNode.local.itemsMap[itemName] = true;
-        } else {
-          if (parentNode.local.itemsMap[itemName]) {
-            // node is 404 on remote, can safely be removed from
-            // parent's local itemsMap now
-            delete parentNode.local.itemsMap[itemName];
-          }
-        }
-
-        if (equal(parentNode.local.itemsMap, parentNode.common.itemsMap)) {
-          delete parentNode.local;
-        }
-      }
     }
 
     nodes[path] = this.autoMerge(node);
@@ -1027,6 +1076,8 @@ export class Sync {
 
     if (status.changed) {
       const data = await this.completeFetch(path, bodyOrItemsMap, contentType, revision);
+      // Keep the merged node even if the cache's FLUSH strategy removes it.
+      const node: RSNode = data.toBeSaved[path];
 
       if (isFolder(path)) {
         if (this.corruptServerItemsMap(bodyOrItemsMap)) {
@@ -1038,6 +1089,7 @@ export class Sync {
         this.assertCurrentSession();
         await this._sessionLocal.setNodes(this.flush(data.toBeSaved));
       }
+      await this.updateParentListings(path, node);
     } else {
       await this.updateCommonTimestamp(path, revision);
     }
@@ -1048,6 +1100,13 @@ export class Sync {
    * Handle response of executed request
    */
   async handleResponse (path: string, action: SyncTask["action"], r: RemoteResponse): Promise<boolean> {
+    this.assertCurrentSession();
+
+    return this._sessionLocal.withLocalUpdate(() => this.handleResponseLocked(path, action, r));
+  }
+
+  private async handleResponseLocked (path: string, action: SyncTask["action"], r: RemoteResponse): Promise<boolean> {
+    // The session may have ended while this response waited for the queue.
     this.assertCurrentSession();
 
     const status = this.interpretStatus(r.statusCode);
@@ -1167,6 +1226,11 @@ export class Sync {
 
     try {
       const completed = await this.handleResponse(task.path, task.action, res);
+      // The session may have been replaced during the final cache write.
+      if (!this.isCurrentSession()) {
+        this.discardStaleTask(task);
+        return;
+      }
       this.finishSuccessfulTask(task, completed);
     } catch (err) {
       // A `SessionEndedError` means the session changed after the check above
