@@ -418,6 +418,11 @@ export class Sync {
    * few requests (a token refresh and retry, or a lookup before the write).
    * An older marker was left behind (e.g. by a closed tab) and may be
    * replaced.
+   *
+   * The lease uses this tab's `requestTimeout`. If a marker is replaced while
+   * its push is still in flight (e.g. tabs with different timeouts), the
+   * response is still reconciled against the version it sent (see
+   * `completePush`), so the newer edit is kept or reported as a conflict.
    */
   hasPendingPush (node: RSNode): boolean {
     return !!node.push &&
