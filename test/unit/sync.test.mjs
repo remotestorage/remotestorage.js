@@ -1057,6 +1057,39 @@ describe("Sync", function() {
         expect(node.local).to.be.undefined;
       });
 
+      it("keeps a newer local edit that restores the body of a late PUT", async function() {
+        // B's push of Y completed at r3, then the user edited back to X.
+        await this.rs.local.setNodes({
+          [path]: {
+            path,
+            common: { body: { v: "Y" }, contentType: "application/json", revision: "r3" },
+            local: { body: { v: "X" }, contentType: "application/json", timestamp: 1234567899000 }
+          }
+        });
+
+        this.resolvePut({ statusCode: 200, revision: "r2" });
+        await this.rs.sync.finishTask(this.task, false);
+
+        const node = await getNode(this.rs);
+        expect(node.common.revision).to.equal("r3");
+        expect(node.local.body).to.deep.equal({ v: "X" });
+        expect(this.rs.sync.needsPush(node)).to.be.true;
+      });
+
+      it("ignores a late conflict response once a newer version is recorded", async function() {
+        await this.rs.local.setNodes({
+          [path]: { path, common: { body: { v: "Y" }, contentType: "application/json", revision: "r3" } }
+        });
+
+        this.resolvePut({ statusCode: 412, revision: "r2" });
+        await this.rs.sync.finishTask(this.task, false);
+
+        const node = await getNode(this.rs);
+        expect(node.common.revision).to.equal("r3");
+        expect(node.remote).to.be.undefined;
+        expect(this.rs.sync.needsFetch(node)).to.be.false;
+      });
+
       it("does not let a late DELETE success remove a recreated document", async function() {
         const deletePath = "/foo/gone";
         await this.rs.local.setNodes({

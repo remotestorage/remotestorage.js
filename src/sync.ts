@@ -1058,7 +1058,12 @@ export class Sync {
                        node.common?.revision !== sentPush.baseRevision &&
                        node.common?.revision !== revision;
 
-    if (conflict) {
+    if (superseded) {
+      // A newer version was recorded while this request was in flight; keep
+      // it. Any remaining local change was made after that version, since its
+      // push only completed for the then-current local change, so keep it too.
+      if (ownsPush) { delete node.push; }
+    } else if (conflict) {
       log('[Sync] We have a conflict');
 
       if (!node.remote || node.remote.revision !== revision) {
@@ -1070,13 +1075,6 @@ export class Sync {
       if (ownsPush) { delete node.push; }
 
       nodes[path] = this.autoMerge(node);
-    } else if (superseded) {
-      // Keep the newer version; this request's own change is out of date.
-      if (node.local && equal(node.local.body, push.body) &&
-          node.local.contentType === push.contentType) {
-        delete node.local;
-      }
-      if (ownsPush) { delete node.push; }
     } else {
       node.common = {
         revision:  revision,
