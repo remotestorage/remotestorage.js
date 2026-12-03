@@ -1833,6 +1833,27 @@ describe("Sync", function() {
       expect(emitChange.called).to.be.false;
     });
 
+    it("does not read the cache for a task queued before the session ended", async function() {
+      const originalLocal = this.rs.local;
+      const staleSync = this.rs.sync;
+
+      // Hold the local update queue so the task waits behind it.
+      let releaseQueue;
+      const gate = new Promise((resolve) => { releaseQueue = resolve; });
+      const held = originalLocal.withLocalUpdate(() => gate);
+      const pending = staleSync.doTask("/notes/private.txt");
+      const getNodesSpy = sinon.spy(originalLocal, "getNodes");
+
+      this.rs.local = new InMemoryStorage();
+      this.rs.sync = new Sync(this.rs);
+
+      releaseQueue();
+      await held;
+
+      await expect(pending).to.be.rejectedWith(/session ended/);
+      expect(getNodesSpy.called).to.be.false;
+    });
+
     it("observes a discarded task's rejection to avoid an unhandled rejection", async function() {
       const unhandled = [];
       const onUnhandled = (reason) => { unhandled.push(reason); };
