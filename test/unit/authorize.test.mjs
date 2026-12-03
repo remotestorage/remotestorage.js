@@ -203,6 +203,50 @@ describe("Authorize", () => {
       expect(document.location.hash).to.equal('#foo=bar');
     });
 
+    it("keeps app query-string parameters when the implicit token is in the fragment", () => {
+      const mockRemote = new MockRemote({});
+      const rs = createStorage(mockRemote);
+      rs.remote = mockRemote;
+      document.location.href = 'https://example.com/app/?state=dashboard#access_token=foo&state=bar';
+
+      Authorize._rs_init(rs);
+      rs._handlers['features-loaded'][0]();
+
+      expect(document.location.search).to.equal('?state=dashboard');
+    });
+
+    it("keeps an app query-string parameter named 'code' when the implicit token is in the fragment", () => {
+      const mockRemote = new MockRemote({});
+      const rs = createStorage(mockRemote);
+      rs.remote = mockRemote;
+      // ?code=app&state=dashboard belong to the app; #access_token=foo is the OAuth response
+      document.location.href = 'https://example.com/app/?code=app&state=dashboard#access_token=foo';
+
+      Authorize._rs_init(rs);
+      rs._handlers['features-loaded'][0]();
+
+      expect(document.location.search).to.equal('?code=app&state=dashboard');
+    });
+
+    it("keeps an app query-string parameter named 'code' and the app hash when there is no PKCE transaction", () => {
+      const rs = new RemoteStorage();
+      const mockRemote = new MockRemote(rs);
+      mockRemote.on = () => {};
+      mockRemote._emit = () => {};
+      rs.remote = mockRemote;
+      rs.setBackend(undefined);
+      // No stored transaction, so rs.js can't tell whether this is its callback
+      document.location.href = 'https://example.com/app/?code=INVITE123&state=dashboard#/notes/42';
+      Authorize._rs_init(rs);
+
+      expect(document.location.hash).to.equal('#/notes/42');
+
+      rs._handlers['features-loaded'][0]();
+
+      expect(document.location.search).to.equal('?code=INVITE123&state=dashboard');
+      expect(document.location.hash).to.equal('#/notes/42');
+    });
+
     it("when it sees a code but no code verifier, doesn't call remote.configure()", async () => {
       const rs = new RemoteStorage();
       const mockRemote = new MockRemote(rs);
@@ -420,6 +464,95 @@ describe("Authorize", () => {
         expect(document.location.hash).to.equal('#/notes/42');
       });
 
+      it("keeps the code in the URL until the callback is handled, so a reload can retry", async () => {
+        storeTransaction();
+        document.location.href = `https://example.org/app/?code=c0de&state=${STATE}`;
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        const { rs, settled } = setUp();
+
+        // _rs_init has run, but features-loaded (which exchanges the code) has not
+        expect(document.location.search).to.equal(`?code=c0de&state=${STATE}`);
+
+        rs._handlers['features-loaded'][0]();
+        await settled;
+
+        expect(document.location.search).to.equal('');
+      });
+
+      it("removes the OAuth code and state from the URL once handled", async () => {
+        storeTransaction();
+        document.location.href = `https://example.org/app/?code=c0de&state=${STATE}`;
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        const { rs, settled } = setUp();
+
+        rs._handlers['features-loaded'][0]();
+        await settled;
+
+        expect(document.location.search).to.equal('');
+        expect(document.location.href).to.equal('https://example.org/app/');
+      });
+
+      it("keeps unrelated query parameters when removing the OAuth ones", async () => {
+        storeTransaction('#/notes/42');
+        document.location.href = `https://example.org/app/?foo=bar&code=c0de&state=${STATE}`;
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        const { rs, settled } = setUp();
+
+        rs._handlers['features-loaded'][0]();
+        await settled;
+
+        expect(document.location.search).to.equal('?foo=bar');
+        expect(document.location.hash).to.equal('#/notes/42');
+      });
+
+      it("removes server-added callback parameters, like Keycloak's iss and session_state", async () => {
+        storeTransaction('#/notes/42');
+        document.location.href = `https://example.org/app/?code=c0de&state=${STATE}` +
+          '&session_state=0e0f&iss=https%3A%2F%2Fkc.example%2Frealms%2Fr&foo=bar';
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        const { rs, settled } = setUp();
+
+        rs._handlers['features-loaded'][0]();
+        await settled;
+
+        expect(document.location.search).to.equal('?foo=bar');
+        expect(document.location.hash).to.equal('#/notes/42');
+      });
+
+      it("leaves the OAuth parameters in place when the History API is unavailable", async () => {
+        storeTransaction();
+        document.location.href = `https://example.org/app/?code=c0de&state=${STATE}`;
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        const { rs, settled } = setUp();
+        const originalHistory = globalThis.history;
+        delete globalThis.history;
+
+        try {
+          rs._handlers['features-loaded'][0]();
+          await settled;
+
+          // Navigating instead would lose the code before it can be exchanged
+          expect(document.location.search).to.equal(`?code=c0de&state=${STATE}`);
+        } finally {
+          globalThis.history = originalHistory;
+        }
+      });
+
       // The state checks run before any request, so these need no waiting
       it("rejects a mismatched state without exchanging the code", () => {
         storeTransaction('#/notes/42');
@@ -458,6 +591,7 @@ describe("Authorize", () => {
 
         expect(() => rs._handlers['features-loaded'][0]()).to.throw('access denied');
 
+        expect(document.location.search).to.equal('');
         expect(document.location.hash).to.equal('#/notes/42');
         expectNoTransaction();
       });
