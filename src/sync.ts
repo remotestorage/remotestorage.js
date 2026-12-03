@@ -528,6 +528,9 @@ export class Sync {
   }
 
   private async doTaskLocked (path: string): Promise<SyncTask> {
+    // The session may have ended while this task waited for the queue.
+    this.assertCurrentSession();
+
     return this._sessionLocal.getNodes([path]).then((nodes: RSNodes) => {
       // The session may have been replaced while the cache lookup was in
       // flight; do not act on it against the replacement session.

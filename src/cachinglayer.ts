@@ -123,7 +123,9 @@ abstract class CachingLayer {
     const result = this._localUpdates.then(update);
     // A rejected operation must not prevent subsequent writes from running.
     this._localUpdates = result.then(() => undefined, () => undefined);
-    return result;
+    // Return a derived promise: the handler above marks `result` as handled,
+    // which would hide an unobserved rejection from the caller.
+    return result.then(value => value);
   }
 
   // functions that will be overwritten
