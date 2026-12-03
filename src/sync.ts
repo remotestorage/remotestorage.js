@@ -1054,9 +1054,15 @@ export class Sync {
     if (!node) { return; }
 
     const ownsPush = isSamePush(node.push, push);
+    // Google Drive reports a PUT conflict as the literal `'conflict'`, not the
+    // current revision. Without a usable revision, a conflict cannot be shown
+    // to be stale: the cached `common` may be the revision this request just
+    // conflicted with, so handle it as a live conflict instead.
+    const conflictRevisionKnown = !!revision && revision !== 'conflict';
     const superseded = !!sentPush && 'baseRevision' in sentPush &&
                        node.common?.revision !== sentPush.baseRevision &&
-                       node.common?.revision !== revision;
+                       node.common?.revision !== revision &&
+                       (!conflict || conflictRevisionKnown);
 
     if (superseded) {
       // A newer version was recorded while this request was in flight; keep

@@ -1090,6 +1090,27 @@ describe("Sync", function() {
         expect(this.rs.sync.needsFetch(node)).to.be.false;
       });
 
+      it("treats a 412 without a usable revision as a live conflict (Google Drive)", async function() {
+        // A's PUT completed at r2 while B's conditional PUT (based on r1) was
+        // in flight. Google Drive reports that 412 as the literal 'conflict'
+        // instead of the current revision, so the response cannot be shown to
+        // be stale: B's edit must be kept and refetched, not silently pushed
+        // over A's revision.
+        await editInOtherTab(this.rs);
+        this.resolvePut({ statusCode: 200, revision: "r2" });
+        await this.rs.sync.finishTask(this.task, false);
+
+        await this.rs.sync.handleResponse(path, "put",
+          { statusCode: 412, revision: "conflict" },
+          { ...pushB, baseRevision: "r1" });
+
+        const node = await getNode(this.rs);
+        expect(node.local.body).to.deep.equal({ v: "Y" });
+        expect(node.push).to.be.undefined;
+        expect(node.remote.revision).to.equal("conflict");
+        expect(this.rs.sync.needsFetch(node)).to.be.true;
+      });
+
       it("does not let a late DELETE success remove a recreated document", async function() {
         const deletePath = "/foo/gone";
         await this.rs.local.setNodes({
