@@ -200,6 +200,20 @@ describe('Updates from several tabs sharing one cache (#1437)', function () {
       // The error is reported once.
       await tab.waitForCommit();
     });
+
+    it('keeps the update\'s own error when its commit fails too', async function () {
+      const db = createFakeDb('rs-test-masked-error', { failPuts: true });
+      const tab = new IndexedDB(db);
+
+      let error;
+      await tab.withLocalUpdate(async () => {
+        await tab.setNodes({ '/foo/a': { path: '/foo/a', local: { body: 'a' } } });
+        throw new Error('session ended');
+      }).catch(e => { error = e; });
+
+      expect(error?.message).to.equal('session ended');
+      expect(tab.putsRunning).to.equal(0);
+    });
   });
 
   describe('without the Web Locks API', function () {
