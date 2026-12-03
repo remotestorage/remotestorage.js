@@ -153,9 +153,16 @@ abstract class CachingLayer {
     // Wait for the commit even without a lock, so a failed write is reported.
     const run = async (): Promise<T> => {
       try {
-        return await update();
-      } finally {
+        const result = await update();
         await this.waitForCommit();
+        return result;
+      } catch (err) {
+        // Wait for the commit even on failure, so the lock is not released
+        // while the write buffer drains. Swallow its error to keep the
+        // update's own error: a failed commit must not mask why the update
+        // failed (e.g. a session that ended mid-operation).
+        await this.waitForCommit().catch(() => undefined);
+        throw err;
       }
     };
     if (!name || !locks) { return run(); }
