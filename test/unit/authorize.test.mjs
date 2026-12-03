@@ -613,6 +613,23 @@ describe("Authorize", () => {
         expect(document.location.hash).to.equal('#/notes/42');
       });
 
+      it("removes server-added callback parameters, like Keycloak's iss and session_state", async () => {
+        storeTransaction('#/notes/42');
+        document.location.href = `https://example.org/app/?code=c0de&state=${STATE}` +
+          '&session_state=0e0f&iss=https%3A%2F%2Fkc.example%2Frealms%2Fr&foo=bar';
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        const { rs, settled } = setUp();
+
+        rs._handlers['features-loaded'][0]();
+        await settled;
+
+        expect(document.location.search).to.equal('?foo=bar');
+        expect(document.location.hash).to.equal('#/notes/42');
+      });
+
       it("leaves the OAuth parameters in place when the History API is unavailable", async () => {
         storeTransaction();
         document.location.href = `https://example.org/app/?code=c0de&state=${STATE}`;

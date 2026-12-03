@@ -63,20 +63,23 @@ export interface PkceTransaction {
 const PKCE_KEYS: Array<keyof PkceTransaction> = ['codeVerifier', 'state', 'tokenURL', 'clientId', 'appState'];
 
 /**
- * OAuth callback parameters that must not linger in the address bar, browser
- * history or `Referer` headers once they have been handled. Unlike the implicit
- * flow's access token, the code flow returns its `code` in the query string
- * (RFC 6749 §4.1.2), where it would otherwise stay visible after the redirect.
+ * The parameters an OAuth response can carry in the query string, which must
+ * not linger in the address bar, browser history or `Referer` headers once they
+ * have been handled. Unlike the implicit flow's access token, the code flow
+ * returns its `code` in the query string (RFC 6749 §4.1.2); the error
+ * parameters come with §4.1.2.1, `iss` with RFC 9207 and `session_state` from
+ * OpenID Connect. Cleanup only runs once the query is known to be rs.js's own
+ * callback, so this stays limited to the response's own keys: an app can put
+ * anything in its redirect URI's query, and those parameters must survive.
  */
 const AUTH_QUERY_PARAMS = [
-  'access_token',
   'code',
   'state',
   'error',
   'error_description',
   'error_uri',
-  'remotestorage',
-  'refresh_token'
+  'iss',
+  'session_state'
 ];
 
 /** Delete the OAuth callback parameters from `url`; returns whether any were removed. */
