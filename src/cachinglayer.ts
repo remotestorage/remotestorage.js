@@ -116,16 +116,58 @@ abstract class CachingLayer {
    * Serialize local read–modify–write operations, including sync reconciliation.
    * Acquire before reading and release after persisting. Callbacks must not await
    * another queued operation; sync's internal helpers run within the outer job.
-   * This coordinates this cache instance, not writers in other browser tabs.
+   * Backends whose storage is shared between browser tabs also hold a Web Lock
+   * (when the browser supports it), so tabs don't overwrite each other's updates.
    * @internal
    */
   withLocalUpdate<T> (update: () => Promise<T>): Promise<T> {
-    const result = this._localUpdates.then(update);
+    const result = this._localUpdates.then(() => this._withSharedLock(update));
     // A rejected operation must not prevent subsequent writes from running.
     this._localUpdates = result.then(() => undefined, () => undefined);
     // Return a derived promise: the handler above marks `result` as handled,
     // which would hide an unobserved rejection from the caller.
     return result.then(value => value);
+  }
+
+  /**
+   * Name of the Web Lock guarding storage that other tabs can write to, or
+   * `undefined` when the storage belongs to this instance alone.
+   * @internal
+   */
+  protected sharedLockName (): string | undefined {
+    return undefined;
+  }
+
+  /**
+   * Resolves once every node passed to `setNodes` so far has been persisted,
+   * so the next lock holder (possibly in another tab) reads it from storage.
+   * @internal
+   */
+  protected waitForCommit (): Promise<void> {
+    return Promise.resolve();
+  }
+
+  private _withSharedLock<T> (update: () => Promise<T>): Promise<T> {
+    const name = this.sharedLockName();
+    const locks: LockManager | undefined = globalContext.navigator?.locks;
+    // Wait for the commit even without a lock, so a failed write is reported.
+    const run = async (): Promise<T> => {
+      try {
+        const result = await update();
+        await this.waitForCommit();
+        return result;
+      } catch (err) {
+        // Wait for the commit even on failure, so the lock is not released
+        // while the write buffer drains. Swallow its error to keep the
+        // update's own error: a failed commit must not mask why the update
+        // failed (e.g. a session that ended mid-operation).
+        await this.waitForCommit().catch(() => undefined);
+        throw err;
+      }
+    };
+    if (!name || !locks) { return run(); }
+
+    return locks.request(name, run);
   }
 
   // functions that will be overwritten
@@ -291,12 +333,13 @@ abstract class CachingLayer {
   private _flush(path: string): Promise<void> {
     return this._getAllDescendentPaths(path).then((paths: string[]) => {
       return this.getNodes(paths);
-    }).then((nodes: RSNodes) => {
+    }).then(async (nodes: RSNodes) => {
+      const changes: ChangeObj[] = [];
       for (const nodePath in nodes) {
         const node = nodes[nodePath];
 
         if (node && node.common && node.local) {
-          this.emitChange({
+          changes.push({
             path: node.path,
             origin: 'local',
             oldValue: (node.local.body === false ? undefined : node.local.body),
@@ -306,7 +349,10 @@ abstract class CachingLayer {
         nodes[nodePath] = undefined;
       }
 
-      return this.setNodes(nodes);
+      await this.setNodes(nodes);
+      // Announce changes only once they are persisted; a failed commit rejects.
+      await this.waitForCommit();
+      changes.forEach(change => this.emitChange(change));
     });
   }
 
@@ -386,6 +432,8 @@ abstract class CachingLayer {
     }
 
     await this.setNodes(nodes);
+    // Announce changes only once they are persisted; a failed commit rejects.
+    await this.waitForCommit();
     this._emitChangeEvents(changeEvents);
 
     return { statusCode: 200 };

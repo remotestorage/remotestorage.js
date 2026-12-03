@@ -170,6 +170,12 @@ describe("CachingLayer", function() {
         });
 
         await this.rs.local.delete('/foo/one', this.rs.remote.connected);
+        // Sync marks the push. Run its task directly, since the scheduled one
+        // waits behind the folder sync started by caching.enable(), and
+        // register it so the scheduler does not start a second one.
+        const sync = this.rs.sync;
+        sync._running['/foo/one'] = sync.doTask('/foo/one');
+        await sync._running['/foo/one'];
       });
 
       it("marks the node for deletion", async function() {
