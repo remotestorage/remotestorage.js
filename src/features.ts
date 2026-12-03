@@ -30,6 +30,10 @@ const Features = {
     this.features = [];
     this.featuresDone = 0;
     this.readyFired = false;
+    // Bumped on every (re-)initialization, e.g. after `disconnect()`. An
+    // in-flight `featuresLoaded()` compares against the value it captured, so
+    // it can stop when a handler has superseded it with a new initialization.
+    this._initGeneration = (this._initGeneration || 0) + 1;
 
     this.featureModules = {
       'WireClient': WireClient,
@@ -169,7 +173,12 @@ const Features = {
   featureDone () {
     this.featuresDone++;
     if (this.featuresDone === Object.keys(this.featureModules).length) {
-      setTimeout(this.featuresLoaded.bind(this), 0);
+      // Capture the generation now, at scheduling time, rather than reading it
+      // when the timer fires. A `disconnect()` between scheduling and firing
+      // bumps `_initGeneration`; if `featuresLoaded()` read the new value it
+      // would treat itself as current and run against the torn-down session.
+      const generation = this._initGeneration;
+      setTimeout(() => this.featuresLoaded(generation), 0);
     }
   },
 
@@ -187,8 +196,12 @@ const Features = {
   _fireReady() {
     try {
       if (!this.readyFired) {
-        this._emit('ready');
+        // Set the flag *before* emitting: a `ready` handler may call
+        // `disconnect()`, which re-initializes and resets `readyFired`. If we
+        // set it afterwards, we would clobber that reset and the new session
+        // would never emit `ready`.
         this.readyFired = true;
+        this._emit('ready');
       }
     } catch(e) {
       console.error("'ready' failed: ", e, e.stack);
@@ -196,12 +209,21 @@ const Features = {
     }
   },
 
-  featuresLoaded () {
+  featuresLoaded (generation = this._initGeneration) {
     log(`[RemoteStorage] All features loaded`);
+
+    // A `disconnect()` (or other re-init) may have happened after this run was
+    // scheduled; if so, stop before touching any state or emitting events.
+    if (this._initGeneration !== generation) { return; }
 
     this._setCachingModule();
     // eslint-disable-next-line new-cap
     this.local = config.cache && this.features.local && new this.features.local();
+
+    // Collect the cleanup hooks before any `ready`/`connected` handler can
+    // call `disconnect()`, so disconnecting from such a handler still cleans
+    // up the backend (e.g. the LocalStorage cache) on a restored session.
+    this._collectCleanupFunctions();
 
     // this.remote set by WireClient._rs_init as lazy property on
     // RS.prototype
@@ -223,7 +245,12 @@ const Features = {
       });
       if (this.remote.connected) {
         this._fireReady();
+        // A `ready` handler may have disconnected (e.g. a restored session
+        // logging out on load). That re-initializes everything, so stop this
+        // stale invocation instead of emitting events against the new session.
+        if (this._initGeneration !== generation) { return; }
         this._emit('connected');
+        if (this._initGeneration !== generation) { return; }
       }
 
       if (!this.hasFeature('Authorize')) {
@@ -231,7 +258,7 @@ const Features = {
       }
     }
 
-    this._collectCleanupFunctions();
+    if (this._initGeneration !== generation) { return; }
 
     try {
       this._allLoaded = true;
@@ -240,6 +267,7 @@ const Features = {
       logError(exc);
       this._emit('error', exc);
     }
+    if (this._initGeneration !== generation) { return; }
     this._processPending();
   },
 
