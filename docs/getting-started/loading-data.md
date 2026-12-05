@@ -40,7 +40,7 @@ storage.
 Consider this code example:
 
 ```js
-const items = await client.getAll("/my-sub-folder");
+const items = await client.getAll();
 
 for (const path in items) {
   renderItem(path, items[path]);
@@ -48,7 +48,9 @@ for (const path in items) {
 
 client.on('change', event => {
   if (event.newValue) {
-    renderItem(path, items[path]);
+    renderItem(event.relativePath, event.newValue);
+  } else {
+    removeItem(event.relativePath);
   }
 });
 ```
@@ -93,14 +95,22 @@ against a cache that is still being populated.
 :::
 
 If your app architecture requires reloading full collections (e.g. a reactive
-store that replaces the entire items object), you can use `change` events as a
-signal and defer the reload until the sync cycle completes:
+store that replaces the entire items object), you can load the collection once
+on startup, then use `change` events as a signal and defer each reload until
+the sync cycle completes:
 
 ```js
 let hasChanges = false;
 
-client.on('change', () => {
-  hasChanges = true;
+async function reloadFromCache() {
+  // `false` returns the locally cached items without checking the remote
+  replaceAllItems(await client.getAll('', false));
+}
+
+client.on('change', event => {
+  if (event.origin === 'remote' || event.origin === 'conflict') {
+    hasChanges = true;
+  }
 });
 
 remoteStorage.on('sync-done', () => {
@@ -109,10 +119,16 @@ remoteStorage.on('sync-done', () => {
     reloadFromCache(); // single getAll() call per cycle
   }
 });
+
+reloadFromCache(); // initial load
 ```
 
-Note that `sync-done` fires at the end of every sync cycle — including idle
-ones where nothing changed. The `hasChanges` flag ensures you only reload when
-data has actually been updated.
+The initial load is needed because `sync-done` only fires while a remote
+storage is connected, and the `hasChanges` flag ensures you only reload when
+data has actually been updated. See [Change events vs. sync
+events](./events#change-events-vs-sync-events) for when each event fires.
+
+A `conflict` event can arrive just after the `sync-done` of its sync cycle. In
+that case, the reload happens at the end of the next cycle.
 
 [1]: ../api/baseclient/classes/BaseClient.html#getall
