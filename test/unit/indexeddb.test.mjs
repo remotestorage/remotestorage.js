@@ -1,6 +1,7 @@
 import "mocha";
 import { expect } from "chai";
 import sinon from "sinon";
+import { IDBFactory } from "fake-indexeddb";
 
 import IndexedDB from "../../build/indexeddb.js";
 
@@ -102,7 +103,8 @@ describe("IndexedDB", () => {
 
       IndexedDB.open("remotestorage", callback);
       open.firstCall.returnValue.onsuccess();
-      deleteRequest.onerror("delete failed");
+      deleteRequest.error = "delete failed";
+      deleteRequest.onerror(new Event("error"));
 
       expect(open.calledOnce).to.equal(true);
       expect(callback.calledOnceWith("delete failed")).to.equal(true);
@@ -127,6 +129,96 @@ describe("IndexedDB", () => {
       db.onversionchange();
 
       expect(close.calledOnce).to.equal(true);
+    });
+
+    it("closes a connection that opens after the timeout instead of calling back again", () => {
+      const clock = sinon.useFakeTimers();
+      const close = sinon.spy();
+      const db = {
+        objectStoreNames: createObjectStoreNames(new Set(["nodes", "changes"])),
+        close
+      };
+      const request = { result: db };
+      const callback = sinon.spy();
+
+      globalThis.indexedDB = {
+        open() {
+          return request;
+        }
+      };
+
+      IndexedDB.open("remotestorage", callback);
+      clock.tick(10000);
+      request.onsuccess();
+
+      expect(callback.calledOnceWith("timeout trying to open db")).to.equal(true);
+      expect(close.calledOnce).to.equal(true);
+    });
+  });
+
+  describe(".clean", () => {
+    it("passes the request's error on to the callback", () => {
+      const deleteRequest = { error: "delete failed" };
+      const callback = sinon.spy();
+      sinon.stub(console, "error");
+
+      globalThis.indexedDB = {
+        deleteDatabase() {
+          return deleteRequest;
+        }
+      };
+
+      IndexedDB.clean("remotestorage", callback);
+      deleteRequest.onerror(new Event("error"));
+
+      expect(callback.calledOnceWith("delete failed")).to.equal(true);
+    });
+
+    it("gives up with an error when the delete stays blocked", () => {
+      const clock = sinon.useFakeTimers();
+      const deleteRequest = {};
+      const callback = sinon.spy();
+      sinon.stub(console, "warn");
+
+      globalThis.indexedDB = {
+        deleteDatabase() {
+          return deleteRequest;
+        }
+      };
+
+      IndexedDB.clean("remotestorage", callback);
+      deleteRequest.onblocked(new Event("blocked"));
+      clock.tick(4999);
+      expect(callback.called).to.equal(false);
+
+      clock.tick(1);
+      expect(callback.calledOnce).to.equal(true);
+      expect(callback.firstCall.args[0]).to.be.an("error");
+
+      // The delete still goes ahead later, but doesn't call back twice
+      deleteRequest.onsuccess();
+      expect(callback.calledOnce).to.equal(true);
+    });
+
+    it("doesn't give up when a blocked delete finishes in time", () => {
+      const clock = sinon.useFakeTimers();
+      const deleteRequest = {};
+      const callback = sinon.spy();
+      sinon.stub(console, "warn");
+
+      globalThis.indexedDB = {
+        deleteDatabase() {
+          return deleteRequest;
+        }
+      };
+
+      IndexedDB.clean("remotestorage", callback);
+      deleteRequest.onblocked(new Event("blocked"));
+      clock.tick(100);
+      deleteRequest.onsuccess();
+      clock.tick(10000);
+
+      expect(callback.calledOnceWithExactly(undefined)).to.equal(true);
     });
   });
 
@@ -248,10 +340,38 @@ describe("IndexedDB", () => {
 
       clearInterval(local.commitSlownessWarning);
     });
+
+    it("doesn't reopen the database once the backend was closed", async () => {
+      const first = createDb("remotestorage", {});
+      const { db, local, open } = await openBackend(openWith([first]));
+
+      db.onversionchange();
+      await local.closeDB();
+
+      let error;
+      try {
+        await local.getNodesFromDb(["/foo"]);
+      } catch (e) {
+        error = e;
+      }
+      expect(error).to.be.an("error");
+      expect(open.calledOnce).to.equal(true);
+    });
   });
 
   describe("#reset", () => {
-    it("passes a failed delete on to the callback", (done) => {
+    let originalSelf;
+
+    beforeEach(() => {
+      originalSelf = globalThis.self;
+      globalThis.self = globalThis;
+    });
+
+    afterEach(() => {
+      globalThis.self = originalSelf;
+    });
+
+    it("reopens the database even if the delete fails", (done) => {
       const closedDb = { name: "remotestorage", close() {} };
       const reopened = {
         name: "remotestorage",
@@ -272,18 +392,19 @@ describe("IndexedDB", () => {
       };
 
       const local = new IndexedDB(closedDb);
-      local.reset((result) => {
-        expect(result).to.equal("delete failed");
+      local.reset(() => {
         expect(local.db).to.equal(reopened);
         done();
       });
-      deleteRequest.onerror("delete failed");
+      deleteRequest.error = "delete failed";
+      deleteRequest.onerror(new Event("error"));
     });
   });
 
   describe("._rs_cleanup", () => {
-    it("resolves when deleting the database fails", async () => {
-      const deleteRequest = {};
+    it("resolves and emits an error when deleting the database fails", async () => {
+      const deleteRequest = { error: "delete failed" };
+      const rs = { _emit: sinon.spy() };
       sinon.stub(console, "error");
 
       globalThis.indexedDB = {
@@ -292,10 +413,33 @@ describe("IndexedDB", () => {
         }
       };
 
-      const cleanup = IndexedDB._rs_cleanup({});
+      const cleanup = IndexedDB._rs_cleanup(rs);
       deleteRequest.onerror(new Event("error"));
 
       await cleanup;
+      expect(rs._emit.calledOnceWith("error", "delete failed")).to.equal(true);
+    });
+
+    it("deletes the database when a write is in flight", async () => {
+      globalThis.indexedDB = new IDBFactory();
+      sinon.stub(console, "warn");
+
+      const rs = { _emit: sinon.spy() };
+      await IndexedDB._rs_init(rs);
+      const local = rs.local = new IndexedDB();
+
+      const nodes = {};
+      for (let i = 0; i < 300; i++) {
+        nodes[`/a${i}`] = { path: `/a${i}`, local: { body: "x" } };
+      }
+      await local.setNodes(nodes);
+      await local.setNodes({ "/b": { path: "/b", local: { body: "queued" } } });
+
+      await IndexedDB._rs_cleanup(rs);
+      await new Promise(resolve => setTimeout(resolve, 100));
+
+      expect(await globalThis.indexedDB.databases()).to.deep.equal([]);
+      expect(rs._emit.called).to.equal(false);
     });
   });
 });

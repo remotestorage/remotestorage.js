@@ -47,6 +47,9 @@ const DB_VERSION = 2;
 
 const DEFAULT_DB_NAME = 'remotestorage';
 
+// How long to wait for other connections before giving up on a blocked delete
+const DELETE_BLOCKED_TIMEOUT = 5000;
+
 // TODO very weird that this is re-assigned
 let DEFAULT_DB;
 
@@ -64,6 +67,7 @@ class IndexedDB extends CachingLayer {
   private commitError: unknown;
   private flushing = false;
   reopening: Promise<any> | null; // TODO Promise<IDBDatabase> once this.db is typed
+  disposed = false; // set by closeDB(), so stale operations don't reopen a deleted database
 
   constructor(database) {
     super();
@@ -334,7 +338,7 @@ class IndexedDB extends CachingLayer {
           this.db = other;
         }
         if (typeof callback === 'function') {
-          callback(cleanErr || self);
+          callback(self);
         }
       });
     });
@@ -358,6 +362,9 @@ class IndexedDB extends CachingLayer {
    * @internal
    */
   reopenDB (): Promise<any> {
+    if (this.disposed) {
+      return Promise.reject(new Error('IndexedDB backend was closed'));
+    }
     if (!this.reopening) {
       const closed = this.db;
       log(`[IndexedDB] Reopening database "${closed.name}" after versionchange`);
@@ -367,6 +374,11 @@ class IndexedDB extends CachingLayer {
           this.reopening = null;
           if (err) {
             reject(err);
+            return;
+          }
+          if (this.disposed) {
+            db.close();
+            reject(new Error('IndexedDB backend was closed'));
             return;
           }
           db.onerror = closed.onerror;
@@ -404,19 +416,42 @@ class IndexedDB extends CachingLayer {
     });
   }
 
-  closeDB (): void {
-    if (this.putsRunning === 0) { // check if we are currently writing to the DB
-      this.db.close();
-    } else {
-      setTimeout(this.closeDB.bind(this), 100); // try again a little later
-    }
+  /**
+   * Close the database once running writes have finished. The backend can't
+   * be used or reopened afterwards.
+   */
+  closeDB (): Promise<void> {
+    this.disposed = true;
+
+    return new Promise((resolve) => {
+      const tryClose = (): void => {
+        if (this.putsRunning === 0) { // check if we are currently writing to the DB
+          this.db.close();
+          resolve();
+        } else {
+          setTimeout(tryClose, 100); // try again a little later
+        }
+      };
+      tryClose();
+    });
   }
 
   /**
    * TODO: Document
    */
   // TODO add real types once known
-  static open (name: string, callback: (p: unknown, p2?: unknown) => unknown) {
+  static open (name: string, cb: (p: unknown, p2?: unknown) => unknown) {
+    // The timeout and a late success could both call back; only the first counts
+    let settled = false;
+    const callback = (err: unknown, db?: IDBDatabase): void => {
+      if (settled) {
+        if (db) { db.close(); }
+        return;
+      }
+      settled = true;
+      cb(err, db);
+    };
+
     const timer = setTimeout(function () {
       callback("timeout trying to open db");
     }, 10000);
@@ -471,7 +506,7 @@ class IndexedDB extends CachingLayer {
           closedByVersionChange.add(db);
         };
 
-        callback(null, req.result);
+        callback(null, db);
       };
     } catch (error) {
       log("[IndexedDB] Failed to open database: " + error);
@@ -492,11 +527,26 @@ class IndexedDB extends CachingLayer {
   /**
    * Cleanup: Delete IndexedDB database
    */
-  static clean (databaseName: string, callback: (err?: unknown) => void) {
+  static clean (databaseName: string, cb: (err?: unknown) => void) {
     const req = indexedDB.deleteDatabase(databaseName);
+    let blockedTimer = null;
+    let settled = false;
+    const callback = (err?: unknown): void => {
+      if (settled) { return; }
+      settled = true;
+      clearTimeout(blockedTimer);
+      cb(err);
+    };
 
     req.onblocked = function (evt) {
       console.warn(`Deleting IndexedDB database "${databaseName}" is blocked by another open connection`, evt);
+      // Our own closing connection can block briefly, so only give up if the
+      // delete stays blocked. It still goes ahead once the other connections close.
+      if (!blockedTimer) {
+        blockedTimer = setTimeout(() => {
+          callback(new Error(`Deleting IndexedDB database "${databaseName}" is blocked by another open connection`));
+        }, DELETE_BLOCKED_TIMEOUT);
+      }
     };
 
     req.onsuccess = function () {
@@ -507,7 +557,7 @@ class IndexedDB extends CachingLayer {
     // TODO check if this does anything as onabort does not exist on type according to ts
     req.onerror = (req as any).onabort = function (evt) {
       console.error('Failed to remove database "' + databaseName + '"', evt);
-      callback(evt);
+      callback(req.error || new Error(`Failed to remove database "${databaseName}"`));
     };
   }
 
@@ -596,13 +646,21 @@ class IndexedDB extends CachingLayer {
    *
    * @protected
    */
-  static _rs_cleanup (remoteStorage: RemoteStorage) {
-    return new Promise((resolve/*, reject*/) => {
-      if (remoteStorage.local instanceof IndexedDB) {
-        remoteStorage.local.closeDB();
-      }
+  static async _rs_cleanup (remoteStorage: RemoteStorage): Promise<void> {
+    // Close our own connection first, so the delete below doesn't send it a
+    // versionchange and make it reopen the database with queued changes
+    if (remoteStorage.local instanceof IndexedDB) {
+      await remoteStorage.local.closeDB();
+    }
 
-      IndexedDB.clean(DEFAULT_DB_NAME, resolve as () => void);
+    return new Promise((resolve/*, reject*/) => {
+      IndexedDB.clean(DEFAULT_DB_NAME, (err) => {
+        if (err) {
+          // Disconnecting still completes, but the app should know the cache is still there
+          remoteStorage._emit('error', err);
+        }
+        resolve();
+      });
     });
   }
 
