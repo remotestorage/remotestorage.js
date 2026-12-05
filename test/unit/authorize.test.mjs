@@ -98,62 +98,6 @@ describe("Authorize", () => {
     });
   });
 
-  describe("#refreshAccessToken", () => {
-    it("clears the access token on start & sets it on success", async () => {
-      const rs = new RemoteStorage();
-      const mockRemote = new MockRemote(rs);
-      const configureSpy = sinon.spy(mockRemote, 'configure');
-
-      const newAccessToken = 'ALLTHETHINGS';
-      const tokenResponse = {
-        access_token: newAccessToken,
-        expires_in: 14_400,
-        token_type: 'bearer',
-        scope: 'account_info.read files.content.read files.content.write files.metadata.read files.metadata.write',
-        account_id: 'dbid:AAH4f99',
-        refresh_token: REFRESH_TOKEN,
-      };
-      fetchMock.mock(
-        { name: 'postToken', method: 'POST', url: TOKEN_URL },
-        { status: 200, body:JSON.stringify(tokenResponse) }
-      );
-
-      await Authorize.refreshAccessToken(rs, mockRemote, REFRESH_TOKEN);
-
-      expect(configureSpy.callCount).to.equal(2);
-      expect(configureSpy.getCall(0).args[0]).to.have.property('token', null);
-      expect(configureSpy.getCall(1).args[0]).to.have.property('token', newAccessToken);
-    });
-
-    it("stores a rotated refresh token", async () => {
-      const rs = new RemoteStorage();
-      const mockRemote = new MockRemote(rs);
-      const configureSpy = sinon.spy(mockRemote, 'configure');
-      fetchMock.mock(
-        { method: 'POST', url: TOKEN_URL },
-        { status: 200, body: JSON.stringify({ access_token: 'new', refresh_token: 'r0tated' }) }
-      );
-
-      await Authorize.refreshAccessToken(rs, mockRemote, REFRESH_TOKEN);
-
-      expect(configureSpy.getCall(1).args[0]).to.have.property('refreshToken', 'r0tated');
-    });
-
-    it("keeps the refresh token when the server doesn't rotate it", async () => {
-      const rs = new RemoteStorage();
-      const mockRemote = new MockRemote(rs);
-      const configureSpy = sinon.spy(mockRemote, 'configure');
-      fetchMock.mock(
-        { method: 'POST', url: TOKEN_URL },
-        { status: 200, body: JSON.stringify({ access_token: 'new' }) }
-      );
-
-      await Authorize.refreshAccessToken(rs, mockRemote, REFRESH_TOKEN);
-
-      // undefined leaves the remote's refresh token as it is
-      expect(configureSpy.getCall(1).args[0].refreshToken).to.be.undefined;
-    });
-  });
 
   describe("#authorize in Cordova", () => {
     const REDIRECT_URI = 'https://app.example/callback';
@@ -210,49 +154,6 @@ describe("Authorize", () => {
     });
   });
 
-  describe("#requestRefreshedToken", () => {
-    it("returns the new tokens without touching a remote", async () => {
-      fetchMock.mock(
-        { name: 'postToken', method: 'POST', url: TOKEN_URL },
-        { status: 200, body: JSON.stringify({ access_token: 'new', token_type: 'bearer', refresh_token: 'r0tated' }) }
-      );
-
-      const refreshed = await Authorize.requestRefreshedToken(TOKEN_URL, 'client', REFRESH_TOKEN);
-
-      expect(refreshed).to.deep.equal({ token: 'new', tokenType: 'bearer', refreshToken: 'r0tated' });
-      const body = new URLSearchParams(fetchMock.calls('postToken')[0][1].body);
-      expect(body.get('grant_type')).to.equal('refresh_token');
-      expect(body.get('client_id')).to.equal('client');
-      expect(body.get('refresh_token')).to.equal(REFRESH_TOKEN);
-    });
-
-    it("throws Unauthorized only when the refresh token is rejected (invalid_grant)", async () => {
-      fetchMock.mock(
-        { method: 'POST', url: TOKEN_URL },
-        { status: 400, body: JSON.stringify({ error: 'invalid_grant' }) }
-      );
-
-      await expect(Authorize.requestRefreshedToken(TOKEN_URL, 'client', REFRESH_TOKEN))
-        .to.be.rejected.and.eventually.have.property('name', 'Unauthorized');
-    });
-
-    for (const [failure, response] of [
-      ['a server error', { status: 500, body: JSON.stringify({ error: 'server_error' }) }],
-      ['rate limiting', { status: 429, body: JSON.stringify({ error: 'slow_down' }) }],
-      ['a success without an access token', { status: 200, body: JSON.stringify({}) }],
-      ['a success with an access token that is not a string', { status: 200, body: JSON.stringify({ access_token: 123 }) }]
-    ]) {
-      it(`throws a plain error on ${failure}, which says nothing about the refresh token`, async () => {
-        fetchMock.mock({ method: 'POST', url: TOKEN_URL }, response);
-
-        const err = await Authorize.requestRefreshedToken(TOKEN_URL, 'client', REFRESH_TOKEN)
-          .then(() => null, e => e);
-
-        expect(err).to.be.an('error');
-        expect(err.name).not.to.equal('Unauthorized');
-      });
-    }
-  });
 
   describe("'features-loaded' handler", () => {
     it("preserves hash routes that are not OAuth callbacks", () => {
@@ -300,6 +201,50 @@ describe("Authorize", () => {
 
       expect(stopWaitingForTokenSpy.calledOnce).to.equal(true);
       expect(document.location.hash).to.equal('#foo=bar');
+    });
+
+    it("keeps app query-string parameters when the implicit token is in the fragment", () => {
+      const mockRemote = new MockRemote({});
+      const rs = createStorage(mockRemote);
+      rs.remote = mockRemote;
+      document.location.href = 'https://example.com/app/?state=dashboard#access_token=foo&state=bar';
+
+      Authorize._rs_init(rs);
+      rs._handlers['features-loaded'][0]();
+
+      expect(document.location.search).to.equal('?state=dashboard');
+    });
+
+    it("keeps an app query-string parameter named 'code' when the implicit token is in the fragment", () => {
+      const mockRemote = new MockRemote({});
+      const rs = createStorage(mockRemote);
+      rs.remote = mockRemote;
+      // ?code=app&state=dashboard belong to the app; #access_token=foo is the OAuth response
+      document.location.href = 'https://example.com/app/?code=app&state=dashboard#access_token=foo';
+
+      Authorize._rs_init(rs);
+      rs._handlers['features-loaded'][0]();
+
+      expect(document.location.search).to.equal('?code=app&state=dashboard');
+    });
+
+    it("keeps an app query-string parameter named 'code' and the app hash when there is no PKCE transaction", () => {
+      const rs = new RemoteStorage();
+      const mockRemote = new MockRemote(rs);
+      mockRemote.on = () => {};
+      mockRemote._emit = () => {};
+      rs.remote = mockRemote;
+      rs.setBackend(undefined);
+      // No stored transaction, so rs.js can't tell whether this is its callback
+      document.location.href = 'https://example.com/app/?code=INVITE123&state=dashboard#/notes/42';
+      Authorize._rs_init(rs);
+
+      expect(document.location.hash).to.equal('#/notes/42');
+
+      rs._handlers['features-loaded'][0]();
+
+      expect(document.location.search).to.equal('?code=INVITE123&state=dashboard');
+      expect(document.location.hash).to.equal('#/notes/42');
     });
 
     it("when it sees a code but no code verifier, doesn't call remote.configure()", async () => {
@@ -519,6 +464,95 @@ describe("Authorize", () => {
         expect(document.location.hash).to.equal('#/notes/42');
       });
 
+      it("keeps the code in the URL until the callback is handled, so a reload can retry", async () => {
+        storeTransaction();
+        document.location.href = `https://example.org/app/?code=c0de&state=${STATE}`;
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        const { rs, settled } = setUp();
+
+        // _rs_init has run, but features-loaded (which exchanges the code) has not
+        expect(document.location.search).to.equal(`?code=c0de&state=${STATE}`);
+
+        rs._handlers['features-loaded'][0]();
+        await settled;
+
+        expect(document.location.search).to.equal('');
+      });
+
+      it("removes the OAuth code and state from the URL once handled", async () => {
+        storeTransaction();
+        document.location.href = `https://example.org/app/?code=c0de&state=${STATE}`;
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        const { rs, settled } = setUp();
+
+        rs._handlers['features-loaded'][0]();
+        await settled;
+
+        expect(document.location.search).to.equal('');
+        expect(document.location.href).to.equal('https://example.org/app/');
+      });
+
+      it("keeps unrelated query parameters when removing the OAuth ones", async () => {
+        storeTransaction('#/notes/42');
+        document.location.href = `https://example.org/app/?foo=bar&code=c0de&state=${STATE}`;
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        const { rs, settled } = setUp();
+
+        rs._handlers['features-loaded'][0]();
+        await settled;
+
+        expect(document.location.search).to.equal('?foo=bar');
+        expect(document.location.hash).to.equal('#/notes/42');
+      });
+
+      it("removes server-added callback parameters, like Keycloak's iss and session_state", async () => {
+        storeTransaction('#/notes/42');
+        document.location.href = `https://example.org/app/?code=c0de&state=${STATE}` +
+          '&session_state=0e0f&iss=https%3A%2F%2Fkc.example%2Frealms%2Fr&foo=bar';
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        const { rs, settled } = setUp();
+
+        rs._handlers['features-loaded'][0]();
+        await settled;
+
+        expect(document.location.search).to.equal('?foo=bar');
+        expect(document.location.hash).to.equal('#/notes/42');
+      });
+
+      it("leaves the OAuth parameters in place when the History API is unavailable", async () => {
+        storeTransaction();
+        document.location.href = `https://example.org/app/?code=c0de&state=${STATE}`;
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        const { rs, settled } = setUp();
+        const originalHistory = globalThis.history;
+        delete globalThis.history;
+
+        try {
+          rs._handlers['features-loaded'][0]();
+          await settled;
+
+          // Navigating instead would lose the code before it can be exchanged
+          expect(document.location.search).to.equal(`?code=c0de&state=${STATE}`);
+        } finally {
+          globalThis.history = originalHistory;
+        }
+      });
+
       // The state checks run before any request, so these need no waiting
       it("rejects a mismatched state without exchanging the code", () => {
         storeTransaction('#/notes/42');
@@ -557,6 +591,7 @@ describe("Authorize", () => {
 
         expect(() => rs._handlers['features-loaded'][0]()).to.throw('access denied');
 
+        expect(document.location.search).to.equal('');
         expect(document.location.hash).to.equal('#/notes/42');
         expectNoTransaction();
       });
@@ -589,9 +624,12 @@ describe("Authorize", () => {
         expectNoTransaction();
       });
 
-      for (const [failure, response] of [
-        ['cannot be reached', { throws: new TypeError('Failed to fetch') }],
-        ['answers with a body that is not JSON', { status: 502, body: '<h1>Bad Gateway</h1>' }]
+      // A token endpoint that answers 200 but omits access_token must not be
+      // treated as a successful authorization
+      for (const [failure, response, errorPattern] of [
+        ['cannot be reached', { throws: new TypeError('Failed to fetch') }, /Failed to fetch/],
+        ['answers with a body that is not JSON', { status: 502, body: '<h1>Bad Gateway</h1>' }, /JSON/],
+        ['answers with 200 but no access token', { status: 200, body: JSON.stringify({ token_type: 'bearer' }) }, /no access_token/]
       ]) {
         it(`emits an error and stops waiting when the token endpoint ${failure}`, async () => {
           storeTransaction();
@@ -604,6 +642,7 @@ describe("Authorize", () => {
           await settled;
 
           expect(errorSpy.calledOnce).to.equal(true);
+          expect(errorSpy.getCall(0).args[0].message).to.match(errorPattern);
           expect(configureSpy.called).to.equal(false);
           expect(stopWaitingSpy.calledOnce).to.equal(true);
           expect(localStorage.getItem(PENDING_SCOPE_KEY)).to.be.null;

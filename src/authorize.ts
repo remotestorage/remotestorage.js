@@ -5,7 +5,7 @@ import { localStorageAvailable, globalContext, toBase64 } from './util';
 import UnauthorizedError from './unauthorized-error';
 import { EventHandler } from './eventhandling';
 import { requestWithTimeout } from "./requests";
-import { Remote, RemoteSettings, noRefreshSettings } from "./remote";
+import { RemoteSettings, noRefreshSettings } from "./remote";
 
 interface AuthResult {
   access_token?: string;
@@ -62,26 +62,64 @@ export interface PkceTransaction {
 
 const PKCE_KEYS: Array<keyof PkceTransaction> = ['codeVerifier', 'state', 'tokenURL', 'clientId', 'appState'];
 
-/** What a token endpoint returns for a refresh token */
-export interface RefreshedToken {
-  token: string;
-  tokenType?: string;
-  /** A rotated refresh token, when the server issues one */
-  refreshToken?: string;
+/**
+ * The parameters an OAuth response can carry in the query string, which must
+ * not linger in the address bar, browser history or `Referer` headers once they
+ * have been handled. Unlike the implicit flow's access token, the code flow
+ * returns its `code` in the query string (RFC 6749 §4.1.2); the error
+ * parameters come with §4.1.2.1, `iss` with RFC 9207 and `session_state` from
+ * OpenID Connect. Cleanup only runs once the query is known to be rs.js's own
+ * callback, so this stays limited to the response's own keys: an app can put
+ * anything in its redirect URI's query, and those parameters must survive.
+ */
+const AUTH_QUERY_PARAMS = [
+  'code',
+  'state',
+  'error',
+  'error_description',
+  'error_uri',
+  'iss',
+  'session_state'
+];
+
+/** Delete the OAuth callback parameters from `url`; returns whether any were removed. */
+function removeAuthQueryParams (url: URL): boolean {
+  let changed = false;
+  for (const key of AUTH_QUERY_PARAMS) {
+    if (url.searchParams.has(key)) {
+      url.searchParams.delete(key);
+      changed = true;
+    }
+  }
+  return changed;
 }
 
-/** POST a refresh_token grant to the token endpoint */
-function postRefreshGrant (tokenURL: string, clientId: string, refreshToken: string): Promise<XMLHttpRequest> {
-  const formValues = new URLSearchParams({
-    grant_type: 'refresh_token',
-    client_id: clientId,
-    refresh_token: refreshToken,
-  });
-  return requestWithTimeout('POST', tokenURL, {
-    headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-    body: formValues.toString(),
-    responseType: 'json'
-  });
+/**
+ * Remove the OAuth callback parameters from the query string of `href`, keeping
+ * any unrelated ones. `replaceState` is used so no history entry is added and
+ * the page is not reloaded (assigning to `location.search` would do both). When
+ * the History API is unavailable the URL is left as is, rather than navigating
+ * and losing the code before it can be exchanged.
+ */
+function stripAuthQueryParams (href: string): void {
+  if (typeof history === 'undefined' || typeof history.replaceState !== 'function') {
+    return;
+  }
+
+  let url: URL;
+  try {
+    url = new URL(href);
+  } catch {
+    return;
+  }
+
+  if (!removeAuthQueryParams(url)) { return; }
+
+  try {
+    history.replaceState(history.state, '', url.href);
+  } catch (err) {
+    log('[Authorize] Could not remove OAuth parameters from the URL', err);
+  }
 }
 
 /** The parts of a token endpoint's response that are kept */
@@ -115,6 +153,7 @@ function codeExchangeSettings (response: TokenResponse | undefined, transaction:
 // This is set in _rs_init and needed for removal in _rs_cleanup
 let onFeaturesLoaded: EventHandler;
 
+/** Whether any OAuth callback parameter is present. */
 function hasAuthCallbackParams (params: AuthResult): boolean {
   return typeof params.access_token === 'string' ||
     typeof params.code === 'string' ||
@@ -123,15 +162,37 @@ function hasAuthCallbackParams (params: AuthResult): boolean {
     typeof params.rsDiscovery === 'object';
 }
 
+/** Parse a query string or fragment into parameters. */
+function parseParams (query: string): AuthResult {
+  const params = {};
+  for (const [key, value] of new URLSearchParams(query)) {
+    params[key] = value;
+  }
+  return params;
+}
+
+/** The query string parameters of a URL, without the fragment. */
+function extractQueryParams (url?: string): AuthResult {
+  // eslint-disable-next-line
+  const location = url || Authorize.getLocation().href;
+  return parseParams(new URL(location).search);
+}
+
+/** The fragment parameters of a URL, without the query string. */
+function extractFragmentParams (url?: string): AuthResult {
+  // eslint-disable-next-line
+  const location = url || Authorize.getLocation().href;
+  const hashPos = location.indexOf('#');
+  return hashPos === -1 ? {} : parseParams(location.substring(hashPos + 1));
+}
+
+/** All callback parameters, from the query string and the fragment. */
 function extractParams (url?: string): AuthResult {
   // FF already decodes the URL fragment in document.location.hash, so use this instead:
   // eslint-disable-next-line
   const location = url || Authorize.getLocation().href;
 
-  const queryParam = {};
-  for (const [key, value] of new URL(location).searchParams) {
-    queryParam[key] = value;
-  }
+  const queryParam = extractQueryParams(location);
 
   const hashPos  = location.indexOf('#');
   if (hashPos === -1) { return queryParam; }
@@ -165,6 +226,7 @@ function extractParams (url?: string): AuthResult {
   }, queryParam);
 }
 
+/** The authorization URL for the given options. */
 function buildOAuthURL (options: AuthorizeOptions): string {
   const redirect = new URL(options.redirectUri);
   if (! options.state) {
@@ -309,56 +371,6 @@ export class Authorize {
     }
   }
 
-  /** On success, calls remote.configure() with new access token */
-  static async refreshAccessToken (rs: RemoteStorage, remote: Remote, refreshToken: string): Promise<void> {
-    await remote.configure({token: null, tokenType: null});
-    const xhr = await postRefreshGrant(remote.TOKEN_URL, remote.clientId, refreshToken);
-    if (xhr?.status === 200) {
-      log(`[Authorize] access token good for ${xhr?.response?.expires_in} seconds`);
-      const settings = {
-        token: xhr?.response?.access_token,
-        tokenType: xhr?.response?.token_type,
-        // Set only when the server rotates it; undefined keeps the current one
-        refreshToken: xhr?.response?.refresh_token,
-      };
-      if (settings.token) {
-        await remote.configure(settings);
-      } else {
-        throw new Error(`no access_token in "successful" refresh: ${xhr.response}`);
-      }
-    } else {
-      await remote.configure({refreshToken: null});
-      throw new UnauthorizedError("refresh token rejected:" + JSON.stringify(xhr.response));
-    }
-  }
-
-  /**
-   * Exchange a refresh token for a new access token, without touching any
-   * remote, so the caller decides whether the result still applies.
-   *
-   * Throws `Unauthorized` only when the server rejects the refresh token
-   * (`invalid_grant`, RFC 6749 §5.2). Any other failure, such as a server
-   * error, rate limiting or a network error, says nothing about the refresh
-   * token, and throws a plain error.
-   */
-  static async requestRefreshedToken (tokenURL: string, clientId: string, refreshToken: string): Promise<RefreshedToken> {
-    const xhr = await postRefreshGrant(tokenURL, clientId, refreshToken);
-    const response = xhr?.response;
-    if (xhr?.status === 200 && typeof response?.access_token === 'string' && response.access_token) {
-      log(`[Authorize] access token good for ${response.expires_in} seconds`);
-      return {
-        token: response.access_token,
-        tokenType: response.token_type,
-        // Set only when the server rotates it
-        refreshToken: response.refresh_token
-      };
-    }
-    if (response?.error === 'invalid_grant') {
-      throw new UnauthorizedError('refresh token rejected: ' + JSON.stringify(response));
-    }
-    throw new Error(`could not refresh the access token (${xhr?.status}): ${JSON.stringify(response)}`);
-  }
-
   /**
    * Get current document location
    *
@@ -426,9 +438,17 @@ export class Authorize {
   static _rs_init = function (remoteStorage: RemoteStorage): void {
     const params = extractParams();
     const hasCallbackParams = hasAuthCallbackParams(params);
+    // The OAuth response is in the query only when the fragment does not carry one
+    const hasFragmentCallbackParams = hasAuthCallbackParams(extractFragmentParams());
+    const hasQueryCallbackParams = !hasFragmentCallbackParams &&
+      hasAuthCallbackParams(extractQueryParams());
     let location: Location;
 
-    if (hasCallbackParams) {
+    // Only the fragment carries the implicit flow's token, which must go right
+    // away. The query (code flow) belongs to the app until a matching PKCE
+    // transaction proves it is our callback, so an app parameter that merely
+    // shares an OAuth name must not cost the app its hash route.
+    if (hasFragmentCallbackParams) {
       location = Authorize.getLocation();
       location.hash = '';
     }
@@ -455,6 +475,17 @@ export class Authorize {
       if (!transaction) {
         log("[Authorize] Ignoring OAuth code parameter, because no PKCE code verifier found in sessionStorage");
         return;
+      }
+      // A matching PKCE transaction is what proves the query is our callback; an
+      // app query parameter that merely shares a name (e.g. `?code=INVITE123`)
+      // must be left alone. Only when the response came back in the query: for
+      // the implicit flow it is in the fragment and the query belongs to the app.
+      // Cleanup runs here, not at init, because `features-loaded` can be delayed
+      // by asynchronous feature initialization and a reload in that window must
+      // still find the code so the transaction can complete the exchange on the
+      // next load.
+      if (hasQueryCallbackParams) {
+        stripAuthQueryParams(Authorize.getLocation().href);
       }
       restoreAppState(transaction);
       if (state !== transaction.state) {
@@ -484,6 +515,9 @@ export class Authorize {
         // state is left from an abandoned attempt; drop it, but not its hash.
         const transaction = Authorize.takePkceTransaction();
         if (transaction?.state === params.state) {
+          if (hasQueryCallbackParams) {
+            stripAuthQueryParams(Authorize.getLocation().href);
+          }
           restoreAppState(transaction);
         }
         if (typeof remoteStorage._forgetPendingScope === 'function') {
