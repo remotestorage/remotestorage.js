@@ -144,6 +144,15 @@ describe("CachingLayer", function() {
       const subRes = await this.rs.local.get('/bar/baz/', false);
       expect(Object.keys(subRes.body)).to.deep.equal(['__proto__']);
     });
+
+    it("lists a local item named hasOwnProperty", async function() {
+      await this.rs.local.put('/qux/hasOwnProperty', 'one', 'text/plain');
+      await this.rs.local.put('/qux/baz', 'two', 'text/plain');
+
+      const res = await this.rs.local.get('/qux/', false);
+      expect(res.statusCode).to.equal(200);
+      expect(Object.keys(res.body).sort()).to.deep.equal(['baz', 'hasOwnProperty']);
+    });
   });
 
   describe("#delete", function() {

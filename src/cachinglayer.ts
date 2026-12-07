@@ -11,6 +11,7 @@ import {
   deepClone,
   equal,
   globalContext,
+  hasOwn,
   isDocument,
   isFolder,
   pathsFromRoot,
@@ -228,8 +229,7 @@ abstract class CachingLayer {
           if (item) {
             if (isFolder(path)) {
               for (const i in item.itemsMap) {
-                // the hasOwnProperty check here is only because our jshint settings require it:
-                if (item.itemsMap.hasOwnProperty(i) && item.itemsMap[i] === false) {
+                if (hasOwn(item.itemsMap, i) && item.itemsMap[i] === false) {
                   delete item.itemsMap[i];
                 }
               }

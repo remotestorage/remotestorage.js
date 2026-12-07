@@ -881,6 +881,68 @@ describe("Sync", function() {
         const res = await this.rs.local.get("/foo/", false);
         expect(Object.keys(res.body).sort()).to.deep.equal(["bar", "constructor"]);
       });
+
+      it("adds a fetched document named __proto__ to the local listing", async function() {
+        await this.rs.local.setNodes({
+          "/foo/": {
+            path: "/foo/",
+            common: {
+              itemsMap: { "bar": true },
+              revision: "remotefolderrevision",
+              timestamp: 1397210425598
+            },
+            local: {
+              itemsMap: { "bar": true, "constructor": true },
+              timestamp: 1397210425612
+            }
+          },
+          "/foo/constructor": {
+            path: "/foo/constructor",
+            local: {
+              body: "new", contentType: "text/plain", timestamp: 1234567891000
+            }
+          }
+        });
+
+        await this.rs.sync.handleResponse("/foo/__proto__", "get", {
+          statusCode: 200, body: "x", contentType: "text/plain",
+          revision: "protodocrevision"
+        });
+
+        const res = await this.rs.local.get("/foo/", false);
+        expect(Object.keys(res.body).sort()).to.deep.equal(["__proto__", "bar", "constructor"]);
+        expect(Object.getPrototypeOf(res.body)).to.equal(Object.prototype);
+      });
+
+      it("removes an item named __proto__ that was deleted on remote", async function() {
+        await this.rs.local.setNodes({
+          "/foo/": {
+            path: "/foo/",
+            common: {
+              itemsMap: JSON.parse('{"bar": true, "__proto__": true}'),
+              revision: "remotefolderrevision",
+              timestamp: 1397210425598
+            }
+          },
+          "/foo/__proto__": {
+            path: "/foo/__proto__",
+            common: {
+              body: "old", contentType: "text/plain",
+              revision: "olddocrevision", timestamp: 1234567891000
+            }
+          }
+        });
+
+        await this.rs.sync.handleResponse("/foo/", "get", {
+          statusCode: 200, body: { "bar": { "ETag": "bardocrevision" } },
+          contentType: "application/ld+json",
+          revision: "newfolderrevision"
+        });
+
+        const nodes = await this.rs.local.getNodes(["/foo/", "/foo/__proto__"]);
+        expect(nodes["/foo/"].common.itemsMap).to.deep.equal({ "bar": true });
+        expect(nodes["/foo/__proto__"]).to.be.undefined;
+      });
     });
 
     describe("Documents deleted both locally and on remote", function() {
