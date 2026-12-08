@@ -397,6 +397,66 @@ describe('Dropbox backend', () => {
       expect(emitSpy.args.filter(args => args[0] === 'connected')).to.have.lengthOf(1);
       expect(dropbox.connected).to.equal(true);
     });
+
+    describe("with overlapping calls that fetch the user info", () => {
+      let emitSpy, firstInfo, secondInfo;
+
+      function deferred () {
+        const d = {};
+        d.promise = new Promise((resolve, reject) => { d.resolve = resolve; d.reject = reject; });
+        return d;
+      }
+
+      beforeEach(() => {
+        dropbox.connected = false;
+        dropbox.userAddress = null;
+        emitSpy = sinon.spy(dropbox, '_emit');
+        firstInfo = deferred();
+        secondInfo = deferred();
+        sinon.stub(dropbox, 'info')
+          .onFirstCall().returns(firstInfo.promise)
+          .onSecondCall().returns(secondInfo.promise);
+      });
+
+      it("emits connected once when both succeed", async () => {
+        const first = dropbox.configure({ token: 'first-token' });
+        const second = dropbox.configure({ token: 'second-token' });
+        firstInfo.resolve({ email: 'first@example.com' });
+        await first;
+        secondInfo.resolve({ email: 'second@example.com' });
+        await second;
+
+        expect(emitSpy.args.filter(args => args[0] === 'connected')).to.have.lengthOf(1);
+        expect(dropbox.connected).to.equal(true);
+        expect(dropbox.userAddress).to.equal('second@example.com');
+      });
+
+      it("connects when the later call succeeds after the earlier one failed", async () => {
+        const first = dropbox.configure({ token: 'first-token' });
+        const second = dropbox.configure({ token: 'second-token' });
+        firstInfo.reject(new Error('network error'));
+        await first;
+        secondInfo.resolve({ email: 'second@example.com' });
+        await second;
+
+        expect(emitSpy.args.filter(args => args[0] === 'connected')).to.have.lengthOf(1);
+        expect(dropbox.connected).to.equal(true);
+        expect(dropbox.userAddress).to.equal('second@example.com');
+      });
+
+      it("stays connected when the earlier call fails after the later one succeeded", async () => {
+        const first = dropbox.configure({ token: 'first-token' });
+        const second = dropbox.configure({ token: 'second-token' });
+        secondInfo.resolve({ email: 'second@example.com' });
+        await second;
+        firstInfo.reject(new Error('network error'));
+        await first;
+
+        expect(emitSpy.args.filter(args => args[0] === 'connected')).to.have.lengthOf(1);
+        expect(dropbox.connected).to.equal(true);
+        expect(dropbox.userAddress).to.equal('second@example.com');
+      });
+    });
   });
 
   describe("token refresh", () => {
