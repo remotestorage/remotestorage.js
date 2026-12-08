@@ -1115,6 +1115,7 @@ class Dropbox extends RemoteBase implements Remote {
   static _rs_init (rs: RemoteStorage): void {
     hasLocalStorage = localStorageAvailable();
     if ( rs.apiKeys.dropbox ) {
+      if (rs.dropbox) { rs.dropbox._detached = true; }
       rs.dropbox = new Dropbox(rs);
     }
     if (rs.backend === 'dropbox') {
@@ -1141,6 +1142,7 @@ class Dropbox extends RemoteBase implements Remote {
    * @protected
    */
   static _rs_cleanup (rs: RemoteStorage): void {
+    if (rs.dropbox) { rs.dropbox._detached = true; }
     unHookIt(rs);
     if (hasLocalStorage){
       localStorage.removeItem(SETTINGS_KEY);

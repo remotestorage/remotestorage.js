@@ -729,6 +729,31 @@ describe('Dropbox backend', () => {
       expect(done.callCount).to.equal(2);
     });
 
+    it("doesn't store the tokens of a refresh that resolves after cleanup", async () => {
+      mockExpiredGetFile();
+      fetchMock.mock({name: 'postToken', method: 'POST', url: TOKEN_URL}, () => {
+        Dropbox._rs_cleanup(rs);
+        return {status: 200, body: JSON.stringify({access_token: NEW_TOKEN, token_type: 'bearer'})};
+      });
+
+      await dropbox.get('/foo');
+
+      expect(localStorage.getItem(SETTINGS_KEY)).to.be.null;
+    });
+
+    it("doesn't store the tokens of a refresh that resolves after the backend was replaced", async () => {
+      mockExpiredGetFile();
+      fetchMock.mock({name: 'postToken', method: 'POST', url: TOKEN_URL}, () => {
+        rs.setApiKeys({dropbox: 'other-client-id'});
+        rs.dropbox.configure({userAddress: 'other@example.com', token: 'other-token', refreshToken: 'other-refresh'});
+        return {status: 200, body: JSON.stringify({access_token: NEW_TOKEN, token_type: 'bearer'})};
+      });
+
+      await dropbox.get('/foo');
+
+      expect(JSON.parse(localStorage.getItem(SETTINGS_KEY))).to.include({token: 'other-token', refreshToken: 'other-refresh'});
+    });
+
     it("does not retry when the session ends during a 429 delay", async function () {
       this.timeout(5000);
       let getFileCalls = 0;
