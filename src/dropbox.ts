@@ -144,6 +144,7 @@ class Dropbox extends RemoteBase implements Remote {
   _fetchDeltaCursor: string;
   _fetchDeltaPromise: Promise<undefined[]>;
   _itemRefs: { [key: string]: string };
+  _configureCall = 0;
 
   // TODO remove when refactoring eventhandling
   _emit: any;
@@ -220,6 +221,7 @@ class Dropbox extends RemoteBase implements Remote {
    * @protected
    **/
   async configure (settings: RemoteSettings): Promise<void> {
+    const call = ++this._configureCall;
     const wasConnected = this.connected;
     const tokenChanged = typeof settings.token !== 'undefined' && settings.token !== this.token;
     const refreshTokenChanged = typeof settings.refreshToken !== 'undefined' && settings.refreshToken !== this.refreshToken;
@@ -253,10 +255,13 @@ class Dropbox extends RemoteBase implements Remote {
       } else {
         try {
           const info = await this.info();
+          // A later configure() call has replaced this one
+          if (call !== this._configureCall) { return; }
           this.userAddress = info.email;
           if (!wasConnected) { this._emit('connected'); }
           this._persistSettings();
         } catch (err) {
+          if (call !== this._configureCall) { return; }
           this.connected = false;
           this.rs._emit('error', new Error('Could not fetch user info.'));
           this._persistSettings();
