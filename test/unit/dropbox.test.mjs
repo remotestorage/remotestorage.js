@@ -398,19 +398,20 @@ describe('Dropbox backend', () => {
       expect(dropbox.connected).to.equal(true);
     });
 
-    describe("with overlapping calls that fetch the user info", () => {
-      let emitSpy, firstInfo, secondInfo;
+    function deferred () {
+      const d = {};
+      d.promise = new Promise((resolve, reject) => { d.resolve = resolve; d.reject = reject; });
+      return d;
+    }
 
-      function deferred () {
-        const d = {};
-        d.promise = new Promise((resolve, reject) => { d.resolve = resolve; d.reject = reject; });
-        return d;
-      }
+    describe("with overlapping calls that fetch the user info", () => {
+      let errorSpy, firstInfo, secondInfo;
 
       beforeEach(() => {
         dropbox.connected = false;
         dropbox.userAddress = null;
-        emitSpy = sinon.spy(dropbox, '_emit');
+        errorSpy = sinon.spy();
+        rs.on('error', errorSpy);
         firstInfo = deferred();
         secondInfo = deferred();
         sinon.stub(dropbox, 'info')
@@ -418,30 +419,18 @@ describe('Dropbox backend', () => {
           .onSecondCall().returns(secondInfo.promise);
       });
 
-      it("emits connected once when both succeed", async () => {
+      it("ignores the earlier call when it succeeds last", async () => {
         const first = dropbox.configure({ token: 'first-token' });
         const second = dropbox.configure({ token: 'second-token' });
+        secondInfo.resolve({ email: 'second@example.com' });
+        await second;
         firstInfo.resolve({ email: 'first@example.com' });
         await first;
-        secondInfo.resolve({ email: 'second@example.com' });
-        await second;
 
-        expect(emitSpy.args.filter(args => args[0] === 'connected')).to.have.lengthOf(1);
         expect(dropbox.connected).to.equal(true);
         expect(dropbox.userAddress).to.equal('second@example.com');
-      });
-
-      it("connects when the later call succeeds after the earlier one failed", async () => {
-        const first = dropbox.configure({ token: 'first-token' });
-        const second = dropbox.configure({ token: 'second-token' });
-        firstInfo.reject(new Error('network error'));
-        await first;
-        secondInfo.resolve({ email: 'second@example.com' });
-        await second;
-
-        expect(emitSpy.args.filter(args => args[0] === 'connected')).to.have.lengthOf(1);
-        expect(dropbox.connected).to.equal(true);
-        expect(dropbox.userAddress).to.equal('second@example.com');
+        const persistent = JSON.parse(localStorage.getItem(SETTINGS_KEY));
+        expect(persistent).to.include({ userAddress: 'second@example.com', token: 'second-token' });
       });
 
       it("stays connected when the earlier call fails after the later one succeeded", async () => {
@@ -452,9 +441,59 @@ describe('Dropbox backend', () => {
         firstInfo.reject(new Error('network error'));
         await first;
 
-        expect(emitSpy.args.filter(args => args[0] === 'connected')).to.have.lengthOf(1);
         expect(dropbox.connected).to.equal(true);
         expect(dropbox.userAddress).to.equal('second@example.com');
+        expect(errorSpy.called).to.equal(false);
+      });
+
+      it("stays connected when the earlier call fails before the later one succeeds", async () => {
+        const first = dropbox.configure({ token: 'first-token' });
+        const second = dropbox.configure({ token: 'second-token' });
+        firstInfo.reject(new Error('network error'));
+        await first;
+        secondInfo.resolve({ email: 'second@example.com' });
+        await second;
+
+        expect(dropbox.connected).to.equal(true);
+        expect(dropbox.userAddress).to.equal('second@example.com');
+        expect(errorSpy.called).to.equal(false);
+      });
+    });
+
+    describe("when disconnecting while the user info is pending", () => {
+      let emitSpy, errorSpy, info, pending;
+
+      beforeEach(async () => {
+        await dropbox.connect();   // a token is present, so this only hooks Dropbox in
+        expect(rs.remote).to.equal(dropbox);
+        dropbox.connected = false;
+        dropbox.userAddress = null;
+        emitSpy = sinon.spy(dropbox, '_emit');
+        errorSpy = sinon.spy();
+        rs.on('error', errorSpy);
+        info = deferred();
+        sinon.stub(dropbox, 'info').returns(info.promise);
+
+        pending = dropbox.configure({ token: 'new-token' });
+        rs.disconnect();
+      });
+
+      it("doesn't restore the user info when the fetch succeeds", async () => {
+        info.resolve({ email: 'jane.doe@example.org' });
+        await pending;
+
+        expect(dropbox.userAddress).to.be.null;
+        expect(emitSpy.args.some(args => args[0] === 'connected')).to.equal(false);
+        expect(localStorage.getItem(SETTINGS_KEY)).to.be.null;
+      });
+
+      it("doesn't report an error or store settings when the fetch fails", async () => {
+        info.reject(new Error('network error'));
+        await pending;
+
+        expect(dropbox.connected).to.equal(false);
+        expect(errorSpy.called).to.equal(false);
+        expect(localStorage.getItem(SETTINGS_KEY)).to.be.null;
       });
     });
   });

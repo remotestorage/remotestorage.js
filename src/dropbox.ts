@@ -145,7 +145,6 @@ class Dropbox extends RemoteBase implements Remote {
   _fetchDeltaPromise: Promise<undefined[]>;
   _itemRefs: { [key: string]: string };
   _configureCall = 0;
-  _connectedBeforeUserInfo: boolean | undefined;
 
   // TODO remove when refactoring eventhandling
   _emit: any;
@@ -223,10 +222,7 @@ class Dropbox extends RemoteBase implements Remote {
    **/
   async configure (settings: RemoteSettings): Promise<void> {
     const call = ++this._configureCall;
-    // A pending user info fetch has already set `connected`, so compare
-    // against the state from before that fetch started
-    const wasConnected = this._connectedBeforeUserInfo ?? this.connected;
-    this._connectedBeforeUserInfo = undefined;
+    const wasConnected = this.connected;
     const tokenChanged = typeof settings.token !== 'undefined' && settings.token !== this.token;
     const refreshTokenChanged = typeof settings.refreshToken !== 'undefined' && settings.refreshToken !== this.refreshToken;
     if (tokenChanged || refreshTokenChanged) {
@@ -257,18 +253,15 @@ class Dropbox extends RemoteBase implements Remote {
         if (!wasConnected) { this._emit('connected'); }
         this._persistSettings();
       } else {
-        this._connectedBeforeUserInfo = wasConnected;
         try {
           const info = await this.info();
           // A later configure() call has replaced this one
           if (call !== this._configureCall) { return; }
-          this._connectedBeforeUserInfo = undefined;
           this.userAddress = info.email;
           if (!wasConnected) { this._emit('connected'); }
           this._persistSettings();
         } catch (err) {
           if (call !== this._configureCall) { return; }
-          this._connectedBeforeUserInfo = undefined;
           this.connected = false;
           this.rs._emit('error', new Error('Could not fetch user info.'));
           this._persistSettings();
