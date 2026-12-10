@@ -48,12 +48,13 @@ constructor. See [change events][3] for all origins.
 
 **`sync-done`** (on [RemoteStorage][1]) fires when a sync cycle completes,
 which includes the cycles that push your app's own writes. It is a lifecycle
-signal, not a data-change signal — it fires every cycle, including idle ones
-where nothing changed, and never while no remote storage is connected. It is
-useful as a batch boundary (e.g. "reload once after all incoming changes have
-been processed") but should not be used as the sole indicator that data has
-changed, or that a write has reached the server. Its [`completed` status][4]
-tells you whether any sync requests failed and will be retried.
+signal, not a data-change signal — it also fires for cycles where nothing
+changed, and never while no remote storage is connected. It is useful as a
+batch boundary (e.g. "reload once after a batch of incoming changes") but
+should not be used as the sole indicator that data has changed, or that a
+write has reached the server. It is not a strict boundary either: a `conflict`
+event can arrive just after it, and its [`completed` status][4] tells you
+whether any sync requests failed and will be retried.
 
 ::: tip
 Use `change` events to know *what* changed. Use `sync-done` to know *when

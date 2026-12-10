@@ -63,6 +63,10 @@ However, when doing it this way, you have to ensure to either only listen to
 change events with origin `remote`, or to register the event listener _after_
 you have loaded all available items with [getAll()][1].
 
+Also note that [getAll()][1] only loads the documents directly in the given
+folder, while `change` events also arrive for documents in its sub-folders. The
+example above assumes a flat collection.
+
 ::: tip
 If you want [getAll()][1] to immediately return all locally cached items, and not
 wait to check the remote storage for potential updates, set the optional `maxAge`
@@ -128,7 +132,12 @@ storage is connected, and the `hasChanges` flag ensures you only reload when
 data has actually been updated. See [Change events vs. sync
 events](./events#change-events-vs-sync-events) for when each event fires.
 
-A `conflict` event can arrive just after the `sync-done` of its sync cycle. In
-that case, the reload happens at the end of the next cycle.
+A `conflict` event can arrive just after the `sync-done` of its sync cycle, and
+if a sync request failed, the remaining changes arrive in a later cycle. In
+both cases, the reload happens at the next `sync-done` that follows them.
+
+The example only reacts to changes that a sync brings in. If you have enabled
+`window` events, handle them as they arrive, because they are not tied to a
+sync cycle.
 
 [1]: ../api/baseclient/classes/BaseClient.html#getall
