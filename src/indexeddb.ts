@@ -529,24 +529,23 @@ class IndexedDB extends CachingLayer {
    */
   static clean (databaseName: string, cb: (err?: unknown) => void) {
     const req = indexedDB.deleteDatabase(databaseName);
-    let blockedTimer = null;
+    let timer = null;
     let settled = false;
     const callback = (err?: unknown): void => {
       if (settled) { return; }
       settled = true;
-      clearTimeout(blockedTimer);
+      clearTimeout(timer);
       cb(err);
     };
 
+    // A delete queued behind another blocked one gets no blocked event, so the
+    // deadline starts now. The delete still goes ahead once the other connections close.
+    timer = setTimeout(() => {
+      callback(new Error(`Deleting IndexedDB database "${databaseName}" is blocked by another open connection`));
+    }, DELETE_BLOCKED_TIMEOUT);
+
     req.onblocked = function (evt) {
       console.warn(`Deleting IndexedDB database "${databaseName}" is blocked by another open connection`, evt);
-      // Our own closing connection can block briefly, so only give up if the
-      // delete stays blocked. It still goes ahead once the other connections close.
-      if (!blockedTimer) {
-        blockedTimer = setTimeout(() => {
-          callback(new Error(`Deleting IndexedDB database "${databaseName}" is blocked by another open connection`));
-        }, DELETE_BLOCKED_TIMEOUT);
-      }
     };
 
     req.onsuccess = function () {
@@ -655,11 +654,14 @@ class IndexedDB extends CachingLayer {
 
     return new Promise((resolve/*, reject*/) => {
       IndexedDB.clean(DEFAULT_DB_NAME, (err) => {
-        if (err) {
-          // Disconnecting still completes, but the app should know the cache is still there
-          remoteStorage._emit('error', err);
+        try {
+          if (err) {
+            // Disconnecting still completes, but the app should know the cache is still there
+            remoteStorage._emit('error', err);
+          }
+        } finally {
+          resolve();
         }
-        resolve();
       });
     });
   }

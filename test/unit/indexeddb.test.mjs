@@ -220,6 +220,27 @@ describe("IndexedDB", () => {
 
       expect(callback.calledOnceWithExactly(undefined)).to.equal(true);
     });
+
+    it("gives up with an error when the delete never reports blocked", () => {
+      const clock = sinon.useFakeTimers();
+      const deleteRequest = {};
+      const callback = sinon.spy();
+
+      globalThis.indexedDB = {
+        deleteDatabase() {
+          return deleteRequest;
+        }
+      };
+
+      // A delete queued behind another blocked delete gets no blocked event
+      IndexedDB.clean("remotestorage", callback);
+      clock.tick(4999);
+      expect(callback.called).to.equal(false);
+
+      clock.tick(1);
+      expect(callback.calledOnce).to.equal(true);
+      expect(callback.firstCall.args[0]).to.be.an("error");
+    });
   });
 
   describe("after another tab closed the connection", () => {
@@ -420,6 +441,23 @@ describe("IndexedDB", () => {
       expect(rs._emit.calledOnceWith("error", "delete failed")).to.equal(true);
     });
 
+    it("resolves when an error listener throws", async () => {
+      const deleteRequest = { error: "delete failed" };
+      const rs = { _emit: sinon.stub().throws(new Error("listener failed")) };
+      sinon.stub(console, "error");
+
+      globalThis.indexedDB = {
+        deleteDatabase() {
+          return deleteRequest;
+        }
+      };
+
+      const cleanup = IndexedDB._rs_cleanup(rs);
+      expect(() => deleteRequest.onerror(new Event("error"))).to.throw("listener failed");
+
+      await cleanup;
+    });
+
     it("deletes the database when a write is in flight", async () => {
       globalThis.indexedDB = new IDBFactory();
       sinon.stub(console, "warn");
@@ -435,7 +473,18 @@ describe("IndexedDB", () => {
       await local.setNodes(nodes);
       await local.setNodes({ "/b": { path: "/b", local: { body: "queued" } } });
 
+      let deleted = false;
+      const deleteDatabase = globalThis.indexedDB.deleteDatabase.bind(globalThis.indexedDB);
+      globalThis.indexedDB.deleteDatabase = (name) => {
+        const req = deleteDatabase(name);
+        req.addEventListener("success", () => { deleted = true; });
+        return req;
+      };
+
       await IndexedDB._rs_cleanup(rs);
+      expect(deleted).to.equal(true);
+
+      // Give a stray reopen the chance to recreate the database
       await new Promise(resolve => setTimeout(resolve, 100));
 
       expect(await globalThis.indexedDB.databases()).to.deep.equal([]);
