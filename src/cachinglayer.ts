@@ -11,9 +11,11 @@ import {
   deepClone,
   equal,
   globalContext,
+  hasOwn,
   isDocument,
   isFolder,
   pathsFromRoot,
+  setOwn,
   stripLegacyCharsetBinary
 } from './util';
 
@@ -85,7 +87,7 @@ function updateFolderNodeWithItemName (node: RSNode, itemName: string): RSNode {
   if (!node.local.itemsMap) {
     node.local.itemsMap = node.common.itemsMap;
   }
-  node.local.itemsMap[itemName] = true;
+  setOwn(node.local.itemsMap, itemName, true);
 
   return node;
 }
@@ -227,8 +229,7 @@ abstract class CachingLayer {
           if (item) {
             if (isFolder(path)) {
               for (const i in item.itemsMap) {
-                // the hasOwnProperty check here is only because our jshint settings require it:
-                if (item.itemsMap.hasOwnProperty(i) && item.itemsMap[i] === false) {
+                if (hasOwn(item.itemsMap, i) && item.itemsMap[i] === false) {
                   delete item.itemsMap[i];
                 }
               }
