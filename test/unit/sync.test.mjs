@@ -491,6 +491,28 @@ describe("Sync", function() {
     });
   });
 
+  describe("#doTask push marker commit (#1449)", function() {
+    for (const method of ["put", "delete"]) {
+      it(`does not send a ${method.toUpperCase()} when the push marker fails to commit`, async function() {
+        const path = "/foo/bar";
+        const error = new Error("push marker commit failed");
+        await this.rs.local.setNodes({
+          [path]: {
+            path,
+            common: { body: "old", contentType: "text/plain", revision: "r1" },
+            local: { body: method === "delete" ? false : "new", contentType: "text/plain" }
+          }
+        });
+        const commit = sinon.stub(this.rs.local, "waitForCommit").resolves();
+        commit.onFirstCall().rejects(error);
+        this.rs.remote[method] = sinon.stub().resolves({ statusCode: 200, revision: "r2" });
+
+        await expect(this.rs.sync.doTask(path)).to.be.rejectedWith(error);
+        expect(this.rs.remote[method].called).to.be.false;
+      });
+    }
+  });
+
   describe("#doTask with ArrayBuffer body", function() {
     beforeEach(function() {
       this.rs.sync.doTasks = this.original.doTasks;

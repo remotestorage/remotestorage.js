@@ -557,7 +557,7 @@ export class Sync {
         node.push = deepClone(node.local);
         node.push.timestamp = this.now();
 
-        return this._sessionLocal.setNodes(this.flush(nodes)).then(() => {
+        return this._sessionLocal.setNodesAndWaitForCommit(this.flush(nodes)).then(() => {
           this.assertCurrentSession();
 
           let options;
@@ -589,7 +589,7 @@ export class Sync {
 
         node.push = { body: false, timestamp: this.now() };
 
-        return this._sessionLocal.setNodes(this.flush(nodes)).then(() => {
+        return this._sessionLocal.setNodesAndWaitForCommit(this.flush(nodes)).then(() => {
           this.assertCurrentSession();
 
           return taskFor('delete', path,
