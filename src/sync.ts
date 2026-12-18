@@ -227,6 +227,11 @@ export class Sync {
     this.rs.caching.onActivate((path: string): void => {
       this.addTask(path);
       this.doTasks();
+      this.markUncachedItems(path).catch((err: Error) => {
+        if (!(err instanceof SessionEndedError)) {
+          console.error('[Sync] Failed to add uncached items of ' + path, err);
+        }
+      });
     });
 
     this.addEvents(['done', 'req-done']);
@@ -934,6 +939,40 @@ export class Sync {
       this.assertCurrentSession();
       await this._sessionLocal.setNodes(this.flush(changedNodes2));
     }
+  }
+
+  /**
+   * Add nodes for items that cached folder listings under `path` contain,
+   * but that were never cached themselves, e.g. because the folder was
+   * synced with the SEEN strategy. They are then fetched on the next sync,
+   * instead of only when the folder's listing changes remotely.
+   */
+  markUncachedItems (path: string): Promise<void> {
+    return this._sessionLocal.withLocalUpdate(async () => {
+      let folderPaths = [path];
+
+      while (folderPaths.length > 0) {
+        const folders = await this._sessionLocal.getNodes(folderPaths);
+        this.assertCurrentSession();
+
+        const itemPaths = folderPaths.flatMap(folderPath =>
+          Object.keys(folders[folderPath]?.common?.itemsMap || {}).map(itemName => folderPath + itemName)
+        );
+        const items = await this._sessionLocal.getNodes(itemPaths);
+        this.assertCurrentSession();
+
+        const newNodes: RSNodes = {};
+        for (const itemPath of itemPaths) {
+          if (!items[itemPath] && this.rs.caching.checkPath(itemPath) === 'ALL') {
+            newNodes[itemPath] = { path: itemPath, common: { timestamp: this.now() } };
+          }
+        }
+        await this._sessionLocal.setNodes(newNodes);
+
+        // New folders get their items marked once they are fetched
+        folderPaths = itemPaths.filter(itemPath => isFolder(itemPath) && items[itemPath]);
+      }
+    });
   }
 
   /**

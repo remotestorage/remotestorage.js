@@ -382,6 +382,65 @@ describe("Sync", function() {
     });
   });
 
+  describe("enabling caching for a folder synced with SEEN", function() {
+    beforeEach(async function() {
+      await this.rs.local.setNodes({
+        "/foo/": {
+          path: "/foo/",
+          common: {
+            itemsMap: { "cached": true, "uncached": true, "bar/": true, "new/": true },
+            revision: "f1", timestamp: 1234567890123
+          }
+        },
+        "/foo/cached": {
+          path: "/foo/cached",
+          common: { body: "asdf", contentType: "text/plain", revision: "c1", timestamp: 1234567890123 }
+        },
+        "/foo/bar/": {
+          path: "/foo/bar/",
+          common: { itemsMap: { "baz": true }, revision: "b1", timestamp: 1234567890123 }
+        }
+      });
+    });
+
+    // Waits for the activation handler, which holds the local update queue
+    const settle = (rs) => rs.local.withLocalUpdate(async () => {});
+
+    it("adds nodes for listed items that were never cached", async function() {
+      this.rs.caching.set("/foo/", "ALL");
+      await settle(this.rs);
+
+      const nodes = await this.rs.local.getNodes([
+        "/foo/cached", "/foo/uncached", "/foo/bar/baz", "/foo/new/"
+      ]);
+      expect(nodes["/foo/cached"].common.body).to.equal("asdf");
+      expect(nodes["/foo/uncached"].common.timestamp).to.be.a("number");
+      expect(nodes["/foo/bar/baz"].common.timestamp).to.be.a("number");
+      expect(nodes["/foo/new/"].common.timestamp).to.be.a("number");
+    });
+
+    it("fetches the uncached items on the next sync", async function() {
+      this.rs.caching.set("/foo/", "ALL");
+      await settle(this.rs);
+      this.rs.sync._tasks = {};
+      await this.rs.sync.collectDiffTasks();
+
+      expect(Object.keys(this.rs.sync._tasks).sort()).to.deep.equal([
+        "/foo/bar/baz", "/foo/new/", "/foo/uncached"
+      ]);
+    });
+
+    it("leaves items alone whose own strategy is not ALL", async function() {
+      this.rs.caching.set("/foo/bar/", "SEEN");
+      this.rs.caching.set("/foo/", "ALL");
+      await settle(this.rs);
+
+      const nodes = await this.rs.local.getNodes(["/foo/uncached", "/foo/bar/baz"]);
+      expect(nodes["/foo/uncached"]).to.be.an("object");
+      expect(nodes["/foo/bar/baz"]).to.be.undefined;
+    });
+  });
+
   describe("#doTasks", function() {
     beforeEach(function() {
       this.rs.sync.doTasks = this.original.doTasks;

@@ -24,7 +24,8 @@ describe('Sync nested folder listings', function() {
       this.rs.access.claim('foo', 'rw');
       this.rs.caching.enable('/foo/');
       this.client = this.rs.scope('/foo/');
-      done();
+      // Let enable() finish adding uncached items before tests seed the cache
+      this.rs.local.withLocalUpdate(async () => {}).then(() => done(), done);
     });
   });
 
