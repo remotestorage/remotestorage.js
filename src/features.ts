@@ -106,28 +106,36 @@ const Features = {
 
   loadFeature (featureName) {
     const feature = this.featureModules[featureName];
+    // Capture the generation for this run: a `disconnect()` before the async
+    // `_rs_supported()` below settles starts a new run, and this run's result
+    // must then be ignored instead of counting towards the new run.
+    const generation = this._initGeneration;
     const supported = !feature._rs_supported || feature._rs_supported();
 
     log(`[RemoteStorage] [FEATURE ${featureName}] initializing ...`);
 
     if (typeof supported === 'object') {
       supported.then( () => {
+        if (this._initGeneration !== generation) { return; }
         this.featureSupported(featureName, true);
-        this.initFeature(featureName);
+        this.initFeature(featureName, generation);
       }, () => {
+        if (this._initGeneration !== generation) { return; }
         this.featureSupported(featureName, false);
       });
     } else if (typeof supported === 'boolean') {
       this.featureSupported(featureName, supported);
       if (supported) {
-        this.initFeature(featureName);
+        this.initFeature(featureName, generation);
       }
     } else {
       this.featureSupported(featureName, false);
     }
   },
 
-  initFeature (featureName) {
+  initFeature (featureName, generation) {
+    const gen = typeof generation !== 'undefined' ? generation : this._initGeneration;
+    if (this._initGeneration !== gen) { return; }
     const feature = this.featureModules[featureName];
     let initResult;
     try {
@@ -139,8 +147,14 @@ const Features = {
 
     if (typeof(initResult) === 'object' && typeof(initResult.then) === 'function') {
       initResult.then(
-        () => { this.featureInitialized(featureName); },
-        (err) => { this.featureFailed(featureName, err); }
+        () => {
+          if (this._initGeneration !== gen) { return; }
+          this.featureInitialized(featureName);
+        },
+        (err) => {
+          if (this._initGeneration !== gen) { return; }
+          this.featureFailed(featureName, err);
+        }
       );
     } else {
       this.featureInitialized(featureName);
