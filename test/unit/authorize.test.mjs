@@ -253,6 +253,8 @@ describe("Authorize", () => {
       mockRemote.on = () => {};
       mockRemote._emit = () => {};
       const configureSpy = sinon.spy(mockRemote, 'configure');
+      const stopWaitingSpy = sinon.spy();
+      mockRemote.stopWaitingForToken = stopWaitingSpy;
       rs.remote = mockRemote;
       rs.setBackend(undefined);
       document.location.href = 'https://example.com/?code=foo&state=bar';
@@ -261,6 +263,7 @@ describe("Authorize", () => {
       rs._handlers['features-loaded'][0]();
 
       expect(configureSpy.called).to.equal(false);
+      expect(stopWaitingSpy.calledOnce).to.equal(true);
     });
 
     it("when it sees a code & code verifier, calls the token endpoint & sets the access token", async () => {
@@ -558,7 +561,7 @@ describe("Authorize", () => {
         storeTransaction('#/notes/42');
         document.location.href = 'https://example.org/app/?code=c0de&state=forged';
         fetchMock.mock({ name: 'postToken', method: 'POST', url: STORED_TOKEN_URL }, 200);
-        const { rs, configureSpy, errorSpy } = setUp();
+        const { rs, configureSpy, stopWaitingSpy, errorSpy } = setUp();
 
         rs._handlers['features-loaded'][0]();
 
@@ -566,6 +569,7 @@ describe("Authorize", () => {
         expect(configureSpy.called).to.equal(false);
         expect(errorSpy.calledOnce).to.equal(true);
         expect(errorSpy.getCall(0).args[0].message).to.match(/state mismatch/);
+        expect(stopWaitingSpy.calledOnce).to.equal(true);
         // The app gets its hash back, as on a denied or successful flow
         expect(document.location.hash).to.equal('#/notes/42');
         expectNoTransaction();
