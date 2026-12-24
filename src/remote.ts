@@ -33,6 +33,12 @@ export class RemoteBase extends EventHandling {
    */
   _lastRefresh: { from: string | false; to: string; refreshToken: string | null } | null = null;
 
+  /**
+   * Set once the backend is cleaned up or replaced. It still holds the old
+   * tokens then, so a refresh that resolves later must be dropped.
+   */
+  _detached = false;
+
   constructor(rs: RemoteStorage) {
     super();
     this.rs = rs;
@@ -142,7 +148,7 @@ export class RemoteBase extends EventHandling {
   async _requestRefresh (): Promise<string | null> {
     const refreshToken = this.refreshToken;
     const tokenAtStart = this.token;
-    const sessionUnchanged = (): boolean => this.refreshToken === refreshToken && this.token === tokenAtStart;
+    const sessionUnchanged = (): boolean => !this._detached && this.refreshToken === refreshToken && this.token === tokenAtStart;
     try {
       const refreshed = await requestRefreshedToken(this.TOKEN_URL as string, this.clientId as string, refreshToken as string);
       if (!sessionUnchanged()) { return null; }
