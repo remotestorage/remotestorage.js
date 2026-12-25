@@ -460,9 +460,10 @@ class Dropbox extends RemoteBase implements Remote {
           // return unprocessed response
           body = resp.response;
         } else {
-          // handling json (always try)
+          // Dropbox doesn't keep the content type, so detect JSON by trying to
+          // parse it. The body itself is returned as text.
           try {
-            body = JSON.parse(body);
+            JSON.parse(body);
             mime = 'application/json; charset=UTF-8';
           } catch(e) {
             //Failed parsing Json, assume it is something else then
