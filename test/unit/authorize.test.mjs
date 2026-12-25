@@ -185,6 +185,37 @@ describe("Authorize", () => {
       expect(document.location.hash).to.equal('');
     });
 
+    it("clears the access token and restores the app's hash without adding history entries", () => {
+      const mockRemote = new MockRemote({});
+      const rs = createStorage(mockRemote);
+      rs.remote = mockRemote;
+      document.location.href = 'https://example.com/?foo=bar#access_token=foo&state=/notes/42';
+      const historyLength = document.location.historyLength;
+
+      Authorize._rs_init(rs);
+      rs._handlers['features-loaded'][0]();
+
+      expect(document.location.href).to.equal('https://example.com/?foo=bar#/notes/42');
+      expect(document.location.historyLength).to.equal(historyLength);
+    });
+
+    it("still restores the app's hash when location.replace is unavailable", () => {
+      const mockRemote = new MockRemote({});
+      const rs = createStorage(mockRemote);
+      rs.remote = mockRemote;
+      document.location.href = 'https://example.com/#access_token=foo&state=/notes/42';
+      const getLocation = sinon.stub(Authorize, 'getLocation').callsFake(() => ({ href: document.location.href }));
+
+      try {
+        Authorize._rs_init(rs);
+        rs._handlers['features-loaded'][0]();
+      } finally {
+        getLocation.restore();
+      }
+
+      expect(document.location.hash).to.equal('#/notes/42');
+    });
+
     it("ignores non-auth hash params that happen to contain an equals sign", () => {
       const mockRemote = new MockRemote({});
       const stopWaitingForTokenSpy = sinon.spy();
@@ -465,6 +496,29 @@ describe("Authorize", () => {
         await settled;
 
         expect(document.location.hash).to.equal('#/notes/42');
+      });
+
+      it("adds no history entry after a successful, mismatched or denied callback", async () => {
+        fetchMock.mock(
+          { method: 'POST', url: STORED_TOKEN_URL },
+          { status: 200, body: JSON.stringify({ access_token: 'tok' }) }
+        );
+        for (const query of [`code=c0de&state=${STATE}`, 'code=c0de&state=forged', `error=access_denied&state=${STATE}`]) {
+          storeTransaction('#/notes/42');
+          document.location.href = `https://example.org/app/?${query}`;
+          const historyLength = document.location.historyLength;
+          const { rs, settled } = setUp();
+
+          if (query.startsWith('error')) {
+            expect(() => rs._handlers['features-loaded'][0]()).to.throw('access denied');
+          } else {
+            rs._handlers['features-loaded'][0]();
+            await settled;
+          }
+
+          expect(document.location.href, query).to.equal('https://example.org/app/#/notes/42');
+          expect(document.location.historyLength, query).to.equal(historyLength);
+        }
       });
 
       it("keeps the code in the URL until the callback is handled, so a reload can retry", async () => {

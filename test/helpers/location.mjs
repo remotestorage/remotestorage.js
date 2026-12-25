@@ -1,5 +1,7 @@
 class MockLocation {
   constructor(url) {
+    // Counts the history entries that navigating adds; `replace` adds none
+    this.historyLength = 0;
     this.href = url;
     this._origin = null;
     this._pathname = null;
@@ -23,6 +25,11 @@ class MockLocation {
   }
 
   set href (url) {
+    this.replace(url);
+    this.historyLength++;
+  }
+
+  replace (url) {
     const parts = /^(https?:\/\/[A-Za-z0-9.]+)(\/([^?#]*)?)(\?([^#]*))?(#(.*))?/.exec(url);
     if (!parts) {
       throw new Error("Invalid URL");
@@ -79,6 +86,7 @@ class MockLocation {
   set hash (hash) {
     const match = /#(.*)/.exec(hash);
     this._hash = match?.[1] || '';
+    this.historyLength++;
   }
 }
 
@@ -93,7 +101,7 @@ export default function locationFactory(url) {
       replaceState(state, title, newUrl) {
         this.state = state;
         if (newUrl) {
-          globalThis.document.location.href = newUrl;
+          globalThis.document.location.replace(newUrl);
         }
       }
     };
