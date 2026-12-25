@@ -122,6 +122,26 @@ function stripAuthQueryParams (href: string): void {
   }
 }
 
+/**
+ * Set the location hash without adding a history entry, so that Back doesn't
+ * return to the OAuth callback. Only the fragment changes, so the page is not
+ * reloaded. Unlike `history.replaceState`, `location.replace` still fires
+ * `hashchange`, which apps with hash routes need to see the restored one.
+ */
+function replaceLocationHash (hash: string): void {
+  // eslint-disable-next-line
+  const location = Authorize.getLocation();
+  const url = `${location.href.split('#')[0]}#${hash}`;
+  if (typeof location.replace === 'function') {
+    location.replace(url);
+  } else if (hash) {
+    // eslint-disable-next-line
+    Authorize.setLocation(url);
+  } else {
+    location.hash = '';
+  }
+}
+
 /** The parts of a token endpoint's response that are kept */
 interface TokenResponse {
   access_token?: string;
@@ -449,15 +469,13 @@ export class Authorize {
     // transaction proves it is our callback, so an app parameter that merely
     // shares an OAuth name must not cost the app its hash route.
     if (hasFragmentCallbackParams) {
-      location = Authorize.getLocation();
-      location.hash = '';
+      replaceLocationHash('');
     }
 
     // Give the app back the hash it had before the redirect
     function restoreAppState(transaction: PkceTransaction | null): void {
       if (transaction?.appState) {
-        location = Authorize.getLocation();
-        Authorize.setLocation(location.href.split('#')[0]+'#'+transaction.appState);
+        replaceLocationHash(transaction.appState);
       }
     }
 
@@ -577,8 +595,7 @@ export class Authorize {
       if (params.code) {   // OAuth2 code or PKCE flow
         authParamsUsed = handleCode(params.code, params.state) || authParamsUsed;
       } else if (params.state) {
-        location = Authorize.getLocation();
-        Authorize.setLocation(location.href.split('#')[0]+'#'+params.state);
+        replaceLocationHash(params.state);
       }
 
       if (!authParamsUsed) {

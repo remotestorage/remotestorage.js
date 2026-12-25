@@ -46,7 +46,9 @@ The window location then comes back with a `code` parameter instead of
 `state` must match the saved one, and the app's hash is restored. The OAuth
 parameters (the `code`, `state`, etc.) are also removed from the query string
 with `history.replaceState`, so they don't linger in the address bar or
-browser history after the redirect. RS then makes a fetch to the saved token
+browser history after the redirect. The app's hash is restored with
+`location.replace`, which adds no history entry either, but still fires
+`hashchange` for apps with hash routes. RS then makes a fetch to the saved token
 endpoint (or `remote.TOKEN_URL` for Dropbox) with the code, to retrieve the
 access token, and possibly a refresh token as well.
 
