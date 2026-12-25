@@ -1360,7 +1360,7 @@ describe('Dropbox backend', () => {
     });
 
     /* also happy path */
-    it('JSON file returns parsed JSON', async () => {
+    it('returns a JSON file as text', async () => {
       const OBJECT = {
         openapi: "3.1.0",
         servers: [
@@ -1390,9 +1390,34 @@ describe('Dropbox backend', () => {
       expect(calls[0][1].headers).to.have.property('Authorization', 'Bearer ' + ACCESS_TOKEN);
       expect(calls[0][1].headers).to.have.property('Dropbox-API-Arg', JSON.stringify({path: '/remotestorage/garply/waldo'}));
       expect(result).to.have.property('statusCode', 200);
-      expect(result).to.have.property('body').which.deep.equals(OBJECT);
+      expect(result).to.have.property('body', CONTENT);
       expect(result).to.have.property('contentType').and.match(/^application\/json\b/);
       expect(result).to.have.property('revision', REVISION);
+    });
+
+    ['123', 'true', 'null', '{ "a": 1 }\n'].forEach(content => {
+      it(`returns a file containing ${JSON.stringify(content)} as text`, async () => {
+        const data = textEncoder.encode(content);
+        fetchMock.mock({name: 'getFile', url: DOWNLOAD_URL}, {status: 200, body: data, headers: {'Content-Type': 'application/octet-stream', 'Dropbox-API-Result': httpHeaderSafeJson({rev: '1002'})}}, {sendAsJson: false});
+        const result = await dropbox.get('/garply/waldo');
+
+        expect(result).to.have.property('statusCode', 200);
+        expect(result).to.have.property('body', content);
+        expect(result).to.have.property('contentType').and.match(/^application\/json\b/);
+      });
+    });
+
+    it('lets BaseClient read a JSON file as text and as an object', async () => {
+      const content = '{ "a": 1 }\n';
+      const data = textEncoder.encode(content);
+      fetchMock.mock({name: 'getFile', url: DOWNLOAD_URL}, {status: 200, body: data, headers: {'Content-Type': 'application/octet-stream', 'Dropbox-API-Result': httpHeaderSafeJson({rev: '1002'})}}, {sendAsJson: false});
+      rs.local = undefined;   // read from Dropbox, not from the cache
+      rs.remote = dropbox;
+      rs.access.claim('garply', 'rw');
+      const client = rs.scope('/garply/');
+
+      await expect(client.getFile('waldo')).to.eventually.have.property('data', content);
+      await expect(client.getObject('waldo')).to.eventually.deep.equal({a: 1});
     });
 
     const binaryTypes = ['application/octet-stream', 'image/jpeg', 'audio/ogg', 'video/mp4', 'font/woff2', 'application/mathematica', 'text/rtf', 'model/gltf-binary'];
