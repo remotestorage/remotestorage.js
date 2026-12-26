@@ -351,6 +351,45 @@ class IndexedDB extends CachingLayer {
   }
 
   /**
+   * Empty both object stores before closing the connection, so a delete that
+   * fails or stays blocked cannot leave the previous session's cache behind.
+   * A readwrite transaction is not blocked by other tabs' connections.
+   */
+  clearAndCloseDB (): Promise<void> {
+    return new Promise((resolve) => {
+      const clearWhenIdle = (): void => {
+        if (this.putsRunning > 0) {
+          setTimeout(clearWhenIdle, 100);
+          return;
+        }
+
+        const db = this.db;
+        let settled = false;
+        const finish = (): void => {
+          if (settled) { return; }
+          settled = true;
+          if (db) { db.close(); }
+          resolve();
+        };
+
+        try {
+          const transaction = db.transaction(['nodes', 'changes'], 'readwrite');
+          transaction.objectStore('nodes').clear();
+          transaction.objectStore('changes').clear();
+          transaction.oncomplete = finish;
+          transaction.onerror = finish;
+          transaction.onabort = finish;
+        } catch (err) {
+          log('[IndexedDB] Failed to clear the database before closing it:', err);
+          finish();
+        }
+      };
+
+      clearWhenIdle();
+    });
+  }
+
+  /**
    * TODO: Document
    */
   // TODO add real types once known
@@ -520,13 +559,13 @@ class IndexedDB extends CachingLayer {
    * @protected
    */
   static _rs_cleanup (remoteStorage: RemoteStorage) {
-    return new Promise((resolve/*, reject*/) => {
-      if (remoteStorage.local instanceof IndexedDB) {
-        remoteStorage.local.closeDB();
-      }
+    const close = remoteStorage.local instanceof IndexedDB
+      ? remoteStorage.local.clearAndCloseDB()
+      : Promise.resolve();
 
+    return close.then(() => new Promise((resolve/*, reject*/) => {
       IndexedDB.clean(DEFAULT_DB_NAME, resolve as () => void);
-    });
+    }));
   }
 
   static eventToError(evt: Event) : Error {
