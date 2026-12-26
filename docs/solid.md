@@ -43,6 +43,16 @@ types. Those SDK types also reference Node's EventEmitter: install
 `@types/node` as a development dependency and include `node` if your tsconfig
 restricts `types`. The default entry point does not import those SDK types.
 
+## Building w/ Vite and Rolldown
+
+`remotestorage-solid.js` is a UMD bundle. Vite normally converts those, but it skips linked packages, so you'll need to add this to your `vite.config.js`:
+
+```
+optimizeDeps: {
+  include: ['remotestoragejs/release/remotestorage-solid.js'],
+},
+```
+
 ## Connect and select a pod
 
 Register listeners immediately after constructing the instance. Start login
