@@ -215,6 +215,12 @@ export class Sync {
    */
   _finishedTasks: SyncTask[] = [];
 
+  /**
+   * Paths whose last request failed. Skipped when refilling slots, so they
+   * are not retried before the other queued tasks have been tried.
+   */
+  _failedPaths: Set<string> = new Set();
+
   constructor (remoteStorage: RemoteStorage) {
     this.rs = remoteStorage;
     this._sessionLocal = remoteStorage.local;
@@ -1352,11 +1358,18 @@ export class Sync {
         }
         delete this._tasks[task.path];
       }
+    } else {
+      this._failedPaths.add(task.path);
     }
 
     this.rs._emit('sync-req-done', {
       tasksRemaining: Object.keys(this._tasks).length
     });
+
+    // Refill the freed slot now, instead of when all other finished tasks have
+    // been processed. Not done after a failure, so that a failing remote ends
+    // the sync cycle.
+    if (!this.stopped) { this.doTasks(true); }
 
     if (this._finishedTasks.length > 0) {
       await this.finishTask(this._finishedTasks[0], false);
@@ -1369,17 +1382,31 @@ export class Sync {
         if (!this.done) { this.done = true; }
         this.rs._emit('sync-done', { completed: true });
       } else {
-        // Use a 10ms timeout to let the JavaScript runtime catch its breath
-        // (and hopefully force an IndexedDB auto-commit?), and also to cause
-        // the threads to get staggered and get a good spread over time:
-        setTimeout(() => { this.doTasks(); }, 10);
+        // Only failed or newly collected tasks are left to start. Use a 10ms
+        // timeout to let the JavaScript runtime catch its breath (and
+        // hopefully force an IndexedDB auto-commit?):
+        setTimeout(() => { this.continueTasks(); }, 10);
       }
     });
+  }
+
+  /**
+   * Start the next tasks, unless sync was stopped in the meantime
+   */
+  private continueTasks (): void {
+    if (!this.stopped) {
+      this.doTasks();
+    } else if (this.isCurrentSession() && Object.keys(this._running).length === 0) {
+      // No running task is left to report the end of the sync cycle
+      this.done = true;
+      this.rs._emit('sync-done', { completed: true });
+    }
   }
 
   async finishUnsuccessfulTask (task: SyncTask, err: Error): Promise<void> {
     log('[Sync]', err.message);
 
+    this._failedPaths.add(task.path);
     this._finishedTasks.shift();
     delete this._timeStarted[task.path];
     delete this._running[task.path];
@@ -1418,14 +1445,6 @@ export class Sync {
   }
 
   /**
-   * Check if more tasks can be queued, and start running
-   * tasks
-   *
-   * @returns {Boolean} `true` when all tasks have been started or
-   *                    there's nothing to do, `false` if we could
-   *                    or want to run more
-   */
-  /**
    * Handle a task that failed before its response could be processed, e.g.
    * because a cache read rejected or the session ended while the task was
    * starting. Settles any queued callers and clears bookkeeping.
@@ -1441,21 +1460,36 @@ export class Sync {
     delete this._timeStarted[path];
   }
 
-  doTasks (): boolean {
+  /**
+   * Check if more tasks can be queued, and start running
+   * tasks
+   *
+   * @param refill - Whether this only refills free slots of a running sync
+   *                 cycle, leaving out paths that have failed
+   *
+   * @returns {Boolean} `true` when all tasks have been started or
+   *                    there's nothing to do, `false` if we could
+   *                    or want to run more
+   */
+  doTasks (refill: boolean = false): boolean {
     const numToHave = this.tasksWanted();
     const numToAdd = numToHave - Object.keys(this._running).length;
     if (numToAdd <= 0) { return true; }
 
-    // `this.done` is `true` for immediate sync and `false` for
-    // periodic sync
-    if (this.hasTasks() && !this.done) {
-      this.rs._emit('sync-started');
+    if (!refill) {
+      this._failedPaths.clear();
+
+      // `this.done` is `true` for immediate sync and `false` for
+      // periodic sync
+      if (this.hasTasks() && !this.done) {
+        this.rs._emit('sync-started');
+      }
     }
 
     let numAdded: number = 0;
 
     for (const path in this._tasks) {
-      if (!this._running[path]) {
+      if (!this._running[path] && !this._failedPaths.has(path)) {
         this._timeStarted[path] = this.now();
         this._running[path] = this.doTask(path)
           .then(this.finishTask.bind(this))
@@ -1487,6 +1521,8 @@ export class Sync {
    */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   addTask (path: string, cb?: (err?: Error) => void): void {
+    // Newly requested, so an earlier failure should not hold it back
+    this._failedPaths.delete(path);
     if (!this._tasks[path]) {
       this._tasks[path] = [];
     }
@@ -1535,7 +1571,8 @@ export class Sync {
         throw new Error('Local cache unavailable');
       };
 
-      this.doTasks();
+      // Sync may have been stopped while tasks were collected
+      if (!this.stopped) { this.doTasks(); }
     }
   }
 
