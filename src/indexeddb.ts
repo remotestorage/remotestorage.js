@@ -50,6 +50,11 @@ const DEFAULT_DB_NAME = 'remotestorage';
 // TODO very weird that this is re-assigned
 let DEFAULT_DB;
 
+interface SharedRead {
+  store: IDBObjectStore;
+  completed: Promise<void>;
+}
+
 class IndexedDB extends CachingLayer {
   db: any;
   getsRunning: number;
@@ -60,6 +65,7 @@ class IndexedDB extends CachingLayer {
   private commitWaiters: { resolve: () => void; reject: (err: unknown) => void }[] = [];
   private commitError: unknown;
   private flushing = false;
+  private sharedRead: SharedRead | undefined;
 
   constructor(database) {
     super();
@@ -218,23 +224,33 @@ class IndexedDB extends CachingLayer {
    *
    * @internal
    */
-  getNodesFromDb (paths: string[]): Promise<RSNodes> {
-    return new Promise((resolve, reject) => {
+  async getNodesFromDb (paths: string[]): Promise<RSNodes> {
+    const { store, completed } = this.openRead();
+    const retrievedNodes: RSNodes = {};
 
-      const transaction = this.db.transaction(['nodes'], 'readonly');
-      const nodes = transaction.objectStore('nodes');
-      const retrievedNodes = {};
+    paths.forEach((path: string) => {
+      store.get(path).onsuccess = (evt) => {
+        retrievedNodes[path] = (evt.target as IDBRequest<RSNode>).result;
+      };
+    });
 
+    await completed;
+    return retrievedNodes;
+  }
+
+  /**
+   * Open a read transaction, or join the one opened earlier in the same tick,
+   * so reading many nodes one by one doesn't cost a transaction for each.
+   */
+  private openRead (): SharedRead {
+    if (this.sharedRead) { return this.sharedRead; }
+
+    const transaction: IDBTransaction = this.db.transaction(['nodes'], 'readonly');
+    const completed = new Promise<void>((resolve, reject) => {
       this.getsRunning++;
 
-      paths.map((path: string) => {
-        nodes.get(path).onsuccess = (evt) => {
-          retrievedNodes[path] = evt.target.result;
-        };
-      });
-
       transaction.oncomplete = () => {
-        resolve(retrievedNodes);
+        resolve();
         this.getsRunning--;
       };
 
@@ -243,6 +259,13 @@ class IndexedDB extends CachingLayer {
         this.getsRunning--;
       };
     });
+
+    this.sharedRead = { store: transaction.objectStore('nodes'), completed };
+    // The transaction stops accepting requests once control returns to the
+    // event loop. Microtasks run before that, so this never lets go too late.
+    Promise.resolve().then(() => { this.sharedRead = undefined; });
+
+    return this.sharedRead;
   }
 
   /**
