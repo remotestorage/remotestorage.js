@@ -470,11 +470,12 @@ export class Authorize {
       remoteStorage.remote.stopWaitingForToken();
     }
 
-    function handleCode(code: string, state: string | undefined): void {
+    // Returns false when the code is rejected, so that no token is coming from it
+    function handleCode(code: string, state: string | undefined): boolean {
       const transaction = Authorize.takePkceTransaction();
       if (!transaction) {
         log("[Authorize] Ignoring OAuth code parameter, because no PKCE code verifier found in sessionStorage");
-        return;
+        return false;
       }
       // A matching PKCE transaction is what proves the query is our callback; an
       // app query parameter that merely shares a name (e.g. `?code=INVITE123`)
@@ -493,11 +494,12 @@ export class Authorize {
           remoteStorage._forgetPendingScope();
         }
         remoteStorage._emit('error', new UnauthorizedError('Authorization failed: state mismatch'));
-        return;
+        return false;
       }
       // remote.configure() is called asynchronously. Network errors, timeouts
       // and non-JSON bodies reject before fetchTokens() sees a status.
       fetchTokens(code, transaction).catch(failTokenRequest);
+      return true;
     }
 
     // eslint-disable-next-line
@@ -573,8 +575,7 @@ export class Authorize {
       }
 
       if (params.code) {   // OAuth2 code or PKCE flow
-        handleCode(params.code, params.state);
-        authParamsUsed = true;
+        authParamsUsed = handleCode(params.code, params.state) || authParamsUsed;
       } else if (params.state) {
         location = Authorize.getLocation();
         Authorize.setLocation(location.href.split('#')[0]+'#'+params.state);
