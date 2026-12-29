@@ -2141,6 +2141,29 @@ describe("Sync", function() {
       expect(this.requested).to.deep.equal(["/foo/1", "/foo/2", "/foo/3"]);
       expect(syncDone.callCount).to.equal(1);
     });
+
+    it("does not retry a failed path after it ended the cycle", async function() {
+      const syncDone = sinon.spy();
+      this.rs.on("sync-done", syncDone);
+      // With a single slot, no finished task is left when "/foo/4" is started.
+      this.rs.sync._tasks = { "/foo/3": [], "/foo/4": [] };
+      this.rs.sync.numThreads = 1;
+      await tick();
+      const get = this.rs.remote.get;
+      this.rs.remote.get = path => {
+        const response = get(path);
+        this.respond[path](500);
+        return response;
+      };
+      this.respond["/foo/1"]();
+      this.respond["/foo/2"]();
+      this.respond["/foo/3"]();
+      await tick(50);
+
+      expect(this.requested).to.deep.equal(["/foo/1", "/foo/2", "/foo/3", "/foo/4"]);
+      expect(syncDone.callCount).to.equal(1);
+      expect(syncDone.firstCall.args[0]).to.deep.equal({ completed: false });
+    });
   });
 
   describe("#queueGetRequest", function() {

@@ -221,6 +221,11 @@ export class Sync {
    */
   _failedPaths: Set<string> = new Set();
 
+  /**
+   * Timer for starting the next tasks, see `finishSuccessfulTask()`
+   */
+  private _continueTimer: ReturnType<typeof setTimeout>;
+
   constructor (remoteStorage: RemoteStorage) {
     this.rs = remoteStorage;
     this._sessionLocal = remoteStorage.local;
@@ -1377,6 +1382,7 @@ export class Sync {
     }
 
     await this.collectTasks(false).then(() => {
+      clearTimeout(this._continueTimer);
       // See if there are any more tasks that are not refresh tasks
       if (!this.hasTasks() || this.stopped) {
         if (!this.done) { this.done = true; }
@@ -1385,7 +1391,7 @@ export class Sync {
         // Only failed or newly collected tasks are left to start. Use a 10ms
         // timeout to let the JavaScript runtime catch its breath (and
         // hopefully force an IndexedDB auto-commit?):
-        setTimeout(() => { this.continueTasks(); }, 10);
+        this._continueTimer = setTimeout(() => { this.continueTasks(); }, 10);
       }
     });
   }
@@ -1420,6 +1426,8 @@ export class Sync {
       return;
     }
 
+    // The cycle ends here, so leave retrying the failed path to the next one
+    clearTimeout(this._continueTimer);
     if (!this.done) {
       this.done = true;
       this.rs._emit('sync-done', { completed: false });
