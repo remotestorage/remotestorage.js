@@ -254,7 +254,9 @@ class IndexedDB extends CachingLayer {
         this.getsRunning--;
       };
 
-      transaction.onerror = transaction.onabort = () => {
+      // A failed request also aborts the transaction, after an error event for
+      // each pending request. Abort fires once, so only that counts as the end.
+      transaction.onabort = () => {
         reject('get transaction error/abort');
         this.getsRunning--;
       };
