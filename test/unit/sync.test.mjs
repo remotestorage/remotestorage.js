@@ -2055,6 +2055,117 @@ describe("Sync", function() {
     });
   });
 
+  describe("refilling request slots (#1466)", function() {
+    const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+
+    beforeEach(function() {
+      this.rs.remote.connected = true;
+      this.rs.remote.online = true;
+      this.rs.on("error", () => {});
+      this.rs.sync.doTasks = this.original.doTasks;
+      this.rs.sync.numThreads = 3;
+
+      // Requests stay open until the test responds to them.
+      this.requested = [];
+      this.respond = {};
+      this.rs.remote.get = path => {
+        this.requested.push(path);
+        return new Promise(resolve => {
+          this.respond[path] = (statusCode = 200) => {
+            resolve({ statusCode, body: path, contentType: "text/plain", revision: "1" });
+          };
+        });
+      };
+
+      for (let i = 1; i <= 6; i++) { this.rs.sync.addTask(`/foo/${i}`); }
+      this.rs.sync.doTasks();
+    });
+
+    it("refills a slot while other requests are still running", async function() {
+      await tick();
+      expect(this.requested).to.deep.equal(["/foo/1", "/foo/2", "/foo/3"]);
+
+      this.respond["/foo/1"]();
+      await tick(30);
+
+      expect(this.requested).to.deep.equal(["/foo/1", "/foo/2", "/foo/3", "/foo/4"]);
+      expect(Object.keys(this.rs.sync._running)).to.have.lengthOf(3);
+    });
+
+    it("does not retry a failed path while other tasks are queued", async function() {
+      await tick();
+      this.respond["/foo/1"](500);
+      this.respond["/foo/2"]();
+      await tick(30);
+
+      expect(this.requested).to.deep.equal([
+        "/foo/1", "/foo/2", "/foo/3", "/foo/4", "/foo/5"
+      ]);
+    });
+
+    it("retries a failed path that is requested again", async function() {
+      await tick();
+      this.respond["/foo/1"](500);
+      await tick(30);
+      this.rs.sync.addTask("/foo/1");
+      this.respond["/foo/2"]();
+      await tick(30);
+
+      expect(this.requested.slice(3)).to.deep.equal(["/foo/1", "/foo/4"]);
+    });
+
+    it("does not start new requests once sync is stopped", async function() {
+      await tick();
+      this.rs.stopSync();
+      this.respond["/foo/1"]();
+      await tick(30);
+
+      expect(this.requested).to.deep.equal(["/foo/1", "/foo/2", "/foo/3"]);
+    });
+
+    it("ends the cycle when sync is stopped just before the next tasks start", async function() {
+      const syncDone = sinon.spy();
+      this.rs.on("sync-done", syncDone);
+      this.rs.sync._tasks = { "/foo/1": [], "/foo/2": [] };
+      this.rs.sync.numThreads = 2;
+      await tick();
+      this.respond["/foo/3"]();
+      this.respond["/foo/1"](500);
+      // The last response schedules a retry of the failed path.
+      this.rs.on("sync-req-done", ({ tasksRemaining }) => {
+        if (tasksRemaining === 1) { setTimeout(() => this.rs.stopSync(), 0); }
+      });
+      this.respond["/foo/2"]();
+      await tick(50);
+
+      expect(this.requested).to.deep.equal(["/foo/1", "/foo/2", "/foo/3"]);
+      expect(syncDone.callCount).to.equal(1);
+    });
+
+    it("does not retry a failed path after it ended the cycle", async function() {
+      const syncDone = sinon.spy();
+      this.rs.on("sync-done", syncDone);
+      // With a single slot, no finished task is left when "/foo/4" is started.
+      this.rs.sync._tasks = { "/foo/3": [], "/foo/4": [] };
+      this.rs.sync.numThreads = 1;
+      await tick();
+      const get = this.rs.remote.get;
+      this.rs.remote.get = path => {
+        const response = get(path);
+        this.respond[path](500);
+        return response;
+      };
+      this.respond["/foo/1"]();
+      this.respond["/foo/2"]();
+      this.respond["/foo/3"]();
+      await tick(50);
+
+      expect(this.requested).to.deep.equal(["/foo/1", "/foo/2", "/foo/3", "/foo/4"]);
+      expect(syncDone.callCount).to.equal(1);
+      expect(syncDone.firstCall.args[0]).to.deep.equal({ completed: false });
+    });
+  });
+
   describe("#queueGetRequest", function() {
     describe("normal operation", function() {
       beforeEach(async function() {
