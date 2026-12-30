@@ -149,6 +149,15 @@ abstract class CachingLayer {
     return Promise.resolve();
   }
 
+  /**
+   * Store nodes and wait until they have been persisted.
+   * @internal
+   */
+  async setNodesAndWaitForCommit (nodes: RSNodes): Promise<void> {
+    await this.setNodes(nodes);
+    await this.waitForCommit();
+  }
+
   private _withSharedLock<T> (update: () => Promise<T>): Promise<T> {
     const name = this.sharedLockName();
     const locks: LockManager | undefined = globalContext.navigator?.locks;
