@@ -550,6 +550,23 @@ describe("Sync", function() {
   });
 
   describe("#handleResponse", function() {
+    it("forgets cached parent folder revisions after a push", async function() {
+      await this.rs.local.setNodes({
+        "/foo/": { path: "/foo/", common: { itemsMap: {}, revision: "old" } },
+        "/foo/x": {
+          path: "/foo/x",
+          common: {},
+          local: { body: "a", contentType: "text/plain", timestamp: 1 },
+          push: { body: "a", contentType: "text/plain", timestamp: 1 }
+        }
+      });
+
+      await this.rs.sync.completePush("/foo/x", "put", false, "new");
+
+      const nodes = await this.rs.local.getNodes(["/foo/"]);
+      expect(nodes["/foo/"].common.revision).to.be.undefined;
+    });
+
     describe("Fetching a new document", function() {
       describe("with no pending changes in parent folder", function() {
         beforeEach(async function() {

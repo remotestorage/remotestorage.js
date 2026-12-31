@@ -1106,6 +1106,17 @@ export class Sync {
       }
 
       if (nodes[path] && ownsPush) { delete node.push; }
+
+      // The server's folders have changed. A folder ETag derived from content
+      // can return to the cached one, so forget it and fetch listings anew.
+      const parents = await this._sessionLocal.getNodes(pathsFromRoot(path).slice(1));
+      this.assertCurrentSession();
+      for (const parentPath in parents) {
+        if (parents[parentPath]?.common?.revision) {
+          delete parents[parentPath].common.revision;
+          nodes[parentPath] = parents[parentPath];
+        }
+      }
     }
 
     this.assertCurrentSession();
