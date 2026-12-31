@@ -550,6 +550,48 @@ describe("Sync", function() {
   });
 
   describe("#handleResponse", function() {
+    it("drops a pushed document which the next folder listing no longer has", async function() {
+      await this.rs.local.setNodes({
+        "/foo/": {
+          path: "/foo/",
+          common: { itemsMap: { y: true }, revision: "old" },
+          local: { itemsMap: { x: true, y: true }, timestamp: 1 }
+        },
+        "/foo/x": {
+          path: "/foo/x",
+          common: {},
+          local: { body: "a", contentType: "text/plain", timestamp: 1 },
+          push: { body: "a", contentType: "text/plain", timestamp: 1 }
+        }
+      });
+      await this.rs.sync.completePush("/foo/x", "put", false, "new");
+      const emit = sinon.spy(this.rs.local, "emitChange");
+
+      await this.rs.sync.handleResponse("/foo/", "get",
+        { statusCode: 200, body: { y: { ETag: "1" } }, contentType: "application/ld+json", revision: "old" });
+
+      const nodes = await this.rs.local.getNodes(["/foo/", "/foo/x"]);
+      expect(nodes["/foo/x"]).to.be.undefined;
+      expect(emit.args.map(([event]) => event.path)).to.include("/foo/x");
+    });
+
+    it("forgets cached parent folder revisions after a push", async function() {
+      await this.rs.local.setNodes({
+        "/foo/": { path: "/foo/", common: { itemsMap: {}, revision: "old" } },
+        "/foo/x": {
+          path: "/foo/x",
+          common: {},
+          local: { body: "a", contentType: "text/plain", timestamp: 1 },
+          push: { body: "a", contentType: "text/plain", timestamp: 1 }
+        }
+      });
+
+      await this.rs.sync.completePush("/foo/x", "put", false, "new");
+
+      const nodes = await this.rs.local.getNodes(["/foo/"]);
+      expect(nodes["/foo/"].common.revision).to.be.undefined;
+    });
+
     describe("Fetching a new document", function() {
       describe("with no pending changes in parent folder", function() {
         beforeEach(async function() {

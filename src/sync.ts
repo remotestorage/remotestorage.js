@@ -1106,6 +1106,23 @@ export class Sync {
       }
 
       if (nodes[path] && ownsPush) { delete node.push; }
+
+      // The server's folders have changed. A folder ETag derived from content
+      // can return to the cached one, so forget it and fetch listings anew.
+      // After a PUT, also list the pushed item as the server's, so that a
+      // listing without it is read as a remote deletion.
+      const paths = pathsFromRoot(path);
+      const parents = await this._sessionLocal.getNodes(paths.slice(1));
+      this.assertCurrentSession();
+      for (let i = 1; i < paths.length; i++) {
+        const parent = parents[paths[i]];
+        if (!parent?.common) { continue; }
+        if (action === 'put' && parent.common.itemsMap) {
+          setOwn(parent.common.itemsMap, paths[i-1].substring(paths[i].length), true);
+        }
+        delete parent.common.revision;
+        nodes[paths[i]] = parent;
+      }
     }
 
     this.assertCurrentSession();
