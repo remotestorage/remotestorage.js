@@ -1444,6 +1444,63 @@ describe("Sync", function() {
       });
     });
 
+    describe("PUT with 404 response", function() {
+      beforeEach(async function() {
+        await this.rs.local.setNodes({
+          "/foo/bar": {
+            path: "/foo/bar",
+            common: {},
+            local: { body: "floo", contentType: "blaloo" },
+            push: { body: "floo", contentType: "blaloo" }
+          }
+        });
+        this.errors = [];
+        this.rs.on("error", err => this.errors.push(err));
+
+        this.response = this.rs.sync.handleResponse("/foo/bar", "put", {
+          statusCode: 404
+        });
+        await this.response.catch(() => {});
+
+        const nodes = await this.rs.local.getNodes(["/foo/bar"]);
+        this.node = nodes["/foo/bar"];
+      });
+
+      it("keeps the local change for the next sync", function() {
+        expect(this.node.common).to.deep.equal({});
+        expect(this.node.local).to.deep.equal({
+          body: "floo", contentType: "blaloo"
+        });
+        expect(this.node.push).to.be.undefined;
+        expect(this.rs.sync.needsPush(this.node)).to.be.true;
+      });
+
+      it("rejects and emits an error", async function() {
+        await expect(this.response).to.be.rejectedWith("HTTP response code 404 received.");
+        expect(this.errors.map(err => err.message)).to.deep.equal([
+          "HTTP response code 404 received."
+        ]);
+      });
+    });
+
+    describe("DELETE with 404 response", function() {
+      it("flushes the node", async function() {
+        await this.rs.local.setNodes({
+          "/foo/bar": {
+            path: "/foo/bar",
+            common: { body: "foo", contentType: "bloo", revision: "common" },
+            local: { body: false },
+            push: { body: false }
+          }
+        });
+
+        await this.rs.sync.handleResponse("/foo/bar", "delete", { statusCode: 404 });
+
+        const nodes = await this.rs.local.getNodes(["/foo/bar"]);
+        expect(nodes["/foo/bar"]).to.be.undefined;
+      });
+    });
+
     describe("401 response", function() {
       it("emits Unauthorized error", function(done) {
         this.rs.on("error", function(err) {

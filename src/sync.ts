@@ -1206,6 +1206,11 @@ export class Sync {
 
     const status = this.interpretStatus(r.statusCode);
 
+    if (action === 'put' && status.notFound) {
+      // Nothing was stored. A 404 is only a usable answer for GET and DELETE.
+      status.successful = false;
+    }
+
     if (status.successful) {
       if (action === 'get') {
         return this.handleGetResponse(path, status, r.body, r.contentType, r.revision);
