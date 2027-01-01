@@ -35,9 +35,11 @@ remoteStorage.js has two different event systems that serve different purposes:
 
 **`change` events** (on [BaseClient][2]) fire once per item when data is
 loaded from the local cache during startup, and when a sync brings in a change
-or a conflict from the remote storage. These are the primary way to keep your
-UI in sync with data. See [Loading data](./loading-data) for patterns on using
-them.
+or a conflict from the remote storage. When several tabs of your app share the
+local cache, a change brought in by one tab's sync fires in all of them, while a
+conflict only fires in the tab that found it. These are the primary way to keep
+your UI in sync with data. See [Loading data](./loading-data) for patterns on
+using them.
 
 ::: warning
 Your app's own writes do not fire `change` events by default, and neither do

@@ -1,4 +1,5 @@
 import type RemoteStorage from './remotestorage';
+import type { ChangeObj } from './interfaces/change_obj';
 import type { RSItem, RSNode, RSNodes } from './interfaces/rs_node';
 import type { QueuedRequestResponse } from './interfaces/queued_request_response';
 import type { RemoteResponse } from './remote';
@@ -214,6 +215,11 @@ export class Sync {
    * Holds finished tasks for orderly processing
    */
   _finishedTasks: SyncTask[] = [];
+
+  /**
+   * Remote changes emitted while handling the current response
+   */
+  private _remoteChanges: ChangeObj[] = [];
 
   constructor (remoteStorage: RemoteStorage) {
     this.rs = remoteStorage;
@@ -698,6 +704,11 @@ export class Sync {
     return node;
   }
 
+  private emitRemoteChange (change: ChangeObj): void {
+    this._sessionLocal.emitChange(change);
+    this._remoteChanges.push(change);
+  }
+
   /**
    * Merge/process node items after various updates from remote
    */
@@ -708,7 +719,7 @@ export class Sync {
 
     if (!node.remote) {
       if (node.common.body) {
-        this._sessionLocal.emitChange({
+        this.emitRemoteChange({
           origin:   'remote',
           path:     node.path,
           oldValue: node.common.body,
@@ -746,7 +757,7 @@ export class Sync {
         };
 
         if (change.oldValue !== undefined || change.newValue !== undefined) {
-          this._sessionLocal.emitChange(change);
+          this.emitRemoteChange(change);
         }
 
         if (node.remote.body === false) {
@@ -1197,7 +1208,16 @@ export class Sync {
   async handleResponse (path: string, action: SyncTask["action"], r: RemoteResponse, sentPush?: SentPush): Promise<boolean> {
     this.assertCurrentSession();
 
-    return this._sessionLocal.withLocalUpdate(() => this.handleResponseLocked(path, action, r, sentPush));
+    const remoteChanges: ChangeObj[] = [];
+    const result = await this._sessionLocal.withLocalUpdate(() => {
+      this._remoteChanges = remoteChanges;
+      return this.handleResponseLocked(path, action, r, sentPush);
+    });
+    // The changes are persisted now, so other tabs can read them.
+    if (this.isCurrentSession()) {
+      this._sessionLocal.broadcastRemoteChanges(remoteChanges);
+    }
+    return result;
   }
 
   private async handleResponseLocked (path: string, action: SyncTask["action"], r: RemoteResponse, sentPush?: SentPush): Promise<boolean> {
