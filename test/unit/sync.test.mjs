@@ -1024,6 +1024,75 @@ describe("Sync", function() {
       });
     });
 
+    describe("DELETE without conflict", function() {
+      describe("when a newer local change arrived while the DELETE was in flight", function() {
+        beforeEach(async function() {
+          await this.rs.local.setNodes({
+            "/foo/undo": {
+              path: "/foo/undo",
+              common: {
+                revision: "oldrevision",
+                body: "first version",
+                contentType: "text/plain",
+                timestamp: 1234567890000
+              },
+              push: { body: false, timestamp: 1234567891000 },
+              // Stored again ("undo") before the DELETE response arrived.
+              local: {
+                body: "second version",
+                contentType: "text/plain",
+                timestamp: 1234567892000
+              }
+            }
+          });
+
+          await this.rs.sync.handleResponse("/foo/undo", "delete", {
+            statusCode: 200, revision: "oldrevision"
+          });
+
+          const nodes = await this.rs.local.getNodes(["/foo/undo"]);
+          this.node = nodes["/foo/undo"];
+        });
+
+        it("keeps the newer local change", function() {
+          expect(this.node.local.body).to.equal("second version");
+        });
+
+        it("drops the deleted revision, so the next push is a conditional create", function() {
+          expect(this.node.common.revision).to.be.undefined;
+          expect(this.node.common.body).to.equal(false);
+        });
+
+        it("removes 'push' from the node", function() {
+          expect(this.node.push).to.be.undefined;
+        });
+      });
+
+      describe("when no local change arrived while the DELETE was in flight", function() {
+        it("removes the node from the cache", async function() {
+          await this.rs.local.setNodes({
+            "/foo/gone": {
+              path: "/foo/gone",
+              common: {
+                revision: "oldrevision",
+                body: "first version",
+                contentType: "text/plain",
+                timestamp: 1234567890000
+              },
+              push: { body: false, timestamp: 1234567891000 }
+            }
+          });
+
+          await this.rs.sync.handleResponse("/foo/gone", "delete", {
+            statusCode: 200, revision: "oldrevision"
+          });
+
+          const nodes = await this.rs.local.getNodes(["/foo/gone"]);
+          expect(nodes["/foo/gone"]).to.be.undefined;
+        });
+      });
+    });
+
     describe("PUT without conflict", function() {
       beforeEach(async function() {
         this.rs.local.setNodes({

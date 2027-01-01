@@ -1087,10 +1087,20 @@ export class Sync {
 
       nodes[path] = this.autoMerge(node);
     } else {
-      node.common = {
-        revision:  revision,
-        timestamp: this.now()
-      };
+      if (action === 'delete' && node.local && node.local.body !== false) {
+        // The server no longer holds the deleted version, so a newer local change
+        // must go out as a conditional create. Keeping the deleted revision would
+        // send an If-Match that can never match, which repeats 412 forever.
+        node.common = {
+          body:      false,
+          timestamp: this.now()
+        };
+      } else {
+        node.common = {
+          revision:  revision,
+          timestamp: this.now()
+        };
+      }
 
       if (action === 'put') {
         node.common.body = push.body;
