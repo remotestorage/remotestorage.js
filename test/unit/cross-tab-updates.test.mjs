@@ -4,6 +4,9 @@ import { expect } from 'chai';
 import { localStorage } from '../helpers/memoryStorage.mjs';
 import IndexedDB from '../../build/indexeddb.js';
 import LocalStorage from '../../build/localstorage.js';
+import InMemoryStorage from '../../build/inmemorystorage.js';
+import { RemoteStorage } from '../../build/remotestorage.js';
+import { Sync } from '../../build/sync.js';
 import config from '../../build/config.js';
 
 /**
@@ -282,5 +285,75 @@ describe('Updates from several tabs sharing one cache (#1437)', function () {
       expect(error).to.equal('transaction error');
       expect(changes).to.deep.equal([]);
     });
+  });
+});
+
+describe('Remote changes in several tabs (#1474)', function () {
+  beforeEach(function (done) {
+    this.originalCache = config.cache;
+    this.rs = new RemoteStorage({ cache: true });
+    this.rs.on('features-loaded', () => {
+      this.db = createFakeDb('rs-test-remote-changes');
+      this.useCache = (local) => {
+        this.messages = [];
+        local.broadcastChannel = {
+          postMessage: change => this.messages.push({ change, saved: this.db.rows.get(change.path)?.common.body })
+        };
+        this.rs.local = local;
+        this.rs.sync = new Sync(this.rs);
+        this.rs.sync.doTasks = () => {};
+      };
+      this.rs.syncStopped = true;
+      this.rs.access.claim('foo', 'rw');
+      this.rs.caching.enable('/foo/');
+      this.receive = (path, body, revision, statusCode = 200) => this.rs.sync.handleResponse(
+        path, 'get', { statusCode, body, revision, contentType: 'text/plain' }
+      );
+      this.useCache(new IndexedDB(this.db));
+      done();
+    });
+  });
+
+  afterEach(function () {
+    Sync._rs_cleanup(this.rs);
+    config.cache = this.originalCache;
+  });
+
+  it('broadcasts a new, updated and deleted document once it is saved', async function () {
+    await this.receive('/foo/doc', 'one', '1');
+    await this.receive('/foo/doc', 'two', '2');
+    await this.receive('/foo/doc', undefined, undefined, 404);
+
+    expect(this.messages.map(({ change, saved }) => [change.origin, change.path, change.oldValue, change.newValue, saved]))
+      .to.deep.equal([
+        ['remote', '/foo/doc', undefined, 'one', 'one'],
+        ['remote', '/foo/doc', 'one', 'two', 'two'],
+        ['remote', '/foo/doc', 'two', undefined, undefined]
+      ]);
+  });
+
+  it('does not broadcast a change that could not be saved', async function () {
+    this.db.failPuts = true;
+    let error;
+    await this.receive('/foo/doc', 'one', '1').catch(e => { error = e; });
+
+    expect(error).to.equal('transaction error');
+    expect(this.messages).to.deep.equal([]);
+  });
+
+  it('does not broadcast conflicts', async function () {
+    await this.receive('/foo/doc', 'one', '1');
+    await this.rs.local.put('/foo/doc', 'mine', 'text/plain');
+    this.messages = [];
+    await this.receive('/foo/doc', 'theirs', '2');
+
+    expect(this.messages).to.deep.equal([]);
+  });
+
+  it('does not broadcast when tabs do not share the cache', async function () {
+    this.useCache(new InMemoryStorage());
+    await this.receive('/foo/doc', 'one', '1');
+
+    expect(this.messages).to.deep.equal([]);
   });
 });

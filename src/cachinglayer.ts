@@ -456,6 +456,17 @@ abstract class CachingLayer {
     }
   }
 
+  /**
+   * Pass change events from a sync on to the other tabs. Only needed when they
+   * share the cache: otherwise every tab fetches the changes itself.
+   *
+   * @internal
+   */
+  broadcastRemoteChanges(changes: ChangeObj[]): void {
+    if (!this.broadcastChannel || !this.sharedLockName()) { return; }
+    changes.forEach(change => this.broadcastChannel.postMessage(change));
+  }
+
   private _getAllDescendentPaths(path: string) {
     if (isFolder(path)) {
       return this.getNodes([path]).then((nodes) => {
