@@ -1087,12 +1087,12 @@ export class Sync {
 
       nodes[path] = this.autoMerge(node);
     } else {
-      node.common = {
-        revision:  revision,
-        timestamp: this.now()
-      };
+      // After a DELETE there is no common version. The revision in its response
+      // is the deleted one, which no later request can match.
+      node.common = { timestamp: this.now() };
 
       if (action === 'put') {
+        node.common.revision = revision;
         node.common.body = push.body;
         node.common.contentType = push.contentType;
 

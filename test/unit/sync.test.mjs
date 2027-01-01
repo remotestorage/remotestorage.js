@@ -1400,6 +1400,55 @@ describe("Sync", function() {
       });
     });
 
+    describe("DELETE of a document that was stored again meanwhile", function() {
+      const path = "/foo/bar";
+
+      beforeEach(async function() {
+        await this.rs.local.setNodes({
+          [path]: {
+            path,
+            common: { body: "one", contentType: "text/plain", revision: "r1" },
+            local: { body: false, timestamp: 1234567891000 }
+          }
+        });
+        let resolveDelete;
+        this.rs.remote.delete = sinon.stub().returns(
+          new Promise(resolve => { resolveDelete = resolve; })
+        );
+        const task = await this.rs.sync.doTask(path);
+
+        const node = (await this.rs.local.getNodes([path]))[path];
+        node.local = { body: "two", contentType: "text/plain", timestamp: 1234567892000 };
+        await this.rs.local.setNodes({ [path]: node });
+
+        resolveDelete({ statusCode: 200, revision: "r1" });
+        await this.rs.sync.finishTask(task, false);
+      });
+
+      it("keeps the new version, but not the deleted one or its revision", async function() {
+        const node = (await this.rs.local.getNodes([path]))[path];
+
+        expect(node.local.body).to.equal("two");
+        expect(node.push).to.be.undefined;
+        expect(node.common.body).to.be.undefined;
+        expect(node.common.revision).to.be.undefined;
+      });
+
+      it("pushes the new version as a new document", async function() {
+        this.rs.remote.put = sinon.stub().resolves({ statusCode: 201, revision: "r2" });
+        const task = await this.rs.sync.doTask(path);
+
+        expect(this.rs.remote.put.firstCall.args[1]).to.equal("two");
+        expect(this.rs.remote.put.firstCall.args[3]).to.deep.equal({ ifNoneMatch: "*" });
+
+        await this.rs.sync.finishTask(task, false);
+        const node = (await this.rs.local.getNodes([path]))[path];
+        expect(node.common.body).to.equal("two");
+        expect(node.common.revision).to.equal("r2");
+        expect(node.local).to.be.undefined;
+      });
+    });
+
     describe("PUT with conflict", function() {
       beforeEach(async function() {
         this.rs.local.setNodes({
