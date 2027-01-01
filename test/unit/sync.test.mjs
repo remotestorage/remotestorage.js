@@ -1864,6 +1864,31 @@ describe("Sync", function() {
     });
   });
 
+  describe("#markChildren", function() {
+    it("reports the local edit when a folder listing omits an edited document", async function() {
+      const path = "/foo/x";
+      await this.rs.local.setNodes({
+        [path]: {
+          path,
+          common: { body: "one", revision: "r1", contentType: "text/plain" },
+          local: { body: "my edit", contentType: "text/plain" }
+        }
+      });
+      const emit = sinon.spy(this.rs.local, "emitChange");
+      const clock = sinon.useFakeTimers({ toFake: ["setTimeout"] });
+      try {
+        await this.rs.sync.markChildren("/foo/", {}, {}, { x: true });
+        clock.runAll();
+        expect(emit.calledOnce).to.be.true;
+        expect(emit.firstCall.args[0]).to.include({
+          path, origin: "conflict", oldValue: "my edit", lastCommonValue: "one"
+        });
+      } finally {
+        clock.restore();
+      }
+    });
+  });
+
   describe("#markRemoteDeletions", function() {
     describe("with empty paths", function() {
       it("returns the changed nodes", async function() {

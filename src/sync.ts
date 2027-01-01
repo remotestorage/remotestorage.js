@@ -908,10 +908,15 @@ export class Sync {
           }
         }
 
-        if (node.remote || isFolder(nodePath)) {
+        if (isFolder(nodePath) || (node.remote && !node.local)) {
           changedNodes[nodePath] = undefined;
         } else {
-          changedNodes[nodePath] = this.autoMerge(node);
+          if (node.local) {
+            // A missing document is a remote deletion, just as in markRemoteDeletions.
+            node.remote = { body: false, timestamp: this.now() };
+          }
+          const merged = this.autoMerge(node);
+          changedNodes[nodePath] = merged?.local ? merged : undefined;
 
           if (typeof changedNodes[nodePath] === 'undefined') {
             const parentPath = this.getParentPath(nodePath);
