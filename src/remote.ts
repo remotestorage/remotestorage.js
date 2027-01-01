@@ -176,12 +176,16 @@ export class RemoteBase extends EventHandling {
     return '"' + str + '"';
   }
 
+  /**
+   * Turn an ETag header value into a revision. The `W/` prefix of a weak ETag
+   * is dropped too, since addQuotes() can only build a strong one from it.
+   */
   stripQuotes (str: string): string {
     if (typeof (str) !== 'string') {
       return str;
     }
 
-    return str.replace(/^["']|["']$/g, '');
+    return str.replace(/^(?:W\/)?["']|["']$/g, '');
   }
 
   isForbiddenRequestMethod(method: string, uri: string): boolean {
