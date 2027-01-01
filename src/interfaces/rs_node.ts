@@ -15,6 +15,11 @@ export type RSNode = {
   local?: RSItem;
   remote?: RSItem;
   push?: RSItem;
+  /**
+   * The last PUT whose outcome is unknown (e.g. its response was lost). Unlike
+   * `push`, it does not mark a request as being in flight.
+   */
+  unconfirmedPush?: RSItem;
 };
 
 export type RSNodes = {

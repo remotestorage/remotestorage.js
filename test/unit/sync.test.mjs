@@ -1400,6 +1400,144 @@ describe("Sync", function() {
       });
     });
 
+    describe("lost PUT response (#1475)", function() {
+      const path = "/foo/x";
+      const contentType = "text/plain";
+
+      async function getNode(rs) {
+        return (await rs.local.getNodes([path]))[path];
+      }
+
+      async function editLocally(rs, body) {
+        const node = await getNode(rs);
+        node.local = { body, contentType, timestamp: 1234567892000 };
+        await rs.local.setNodes({ [path]: node });
+      }
+
+      // Send the pending local change, and handle the given response to it.
+      async function push(rs, response) {
+        rs.remote.put = sinon.stub().resolves(response);
+        const task = await rs.sync.doTask(path);
+        expect(task.action).to.equal("put");
+        return rs.sync.handleResponse(path, "put", await task.promise, task.push);
+      }
+
+      function fetch(rs, body, revision) {
+        return rs.sync.handleResponse(path, "get", {
+          statusCode: 200, body, contentType, revision
+        });
+      }
+
+      // Conflict events are emitted with a 10ms delay.
+      async function expectNoConflict(emitChange) {
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(emitChange.args.filter(([e]) => e.origin === "conflict")).to.deep.equal([]);
+      }
+
+      beforeEach(async function() {
+        this.rs.on("error", () => {});
+        this.emitChange = sinon.spy(this.rs.local, "emitChange");
+        await this.rs.local.setNodes({
+          [path]: {
+            path,
+            common: { body: "one", contentType, revision: "r1", timestamp: 1234567890000 },
+            local: { body: "two", contentType, timestamp: 1234567891000 }
+          }
+        });
+      });
+
+      for (const statusCode of ["timeout", 504]) {
+        it(`keeps a newer local edit when the PUT was stored (${statusCode})`, async function() {
+          await expect(push(this.rs, { statusCode })).to.be.rejected;
+          expect((await getNode(this.rs)).push).to.be.undefined;
+
+          await editLocally(this.rs, "three");
+          await fetch(this.rs, "two", "r2");
+
+          const node = await getNode(this.rs);
+          expect(node.common.body).to.equal("two");
+          expect(node.common.revision).to.equal("r2");
+          expect(node.local.body).to.equal("three");
+          expect(node.remote).to.be.undefined;
+          expect(node.unconfirmedPush).to.be.undefined;
+          expect(this.rs.sync.needsPush(node)).to.be.true;
+          await expectNoConflict(this.emitChange);
+        });
+      }
+
+      it("clears an unchanged local version when the PUT was stored", async function() {
+        await expect(push(this.rs, { statusCode: "timeout" })).to.be.rejected;
+        await fetch(this.rs, "two", "r2");
+
+        const node = await getNode(this.rs);
+        expect(node.common.body).to.equal("two");
+        expect(node.common.revision).to.equal("r2");
+        expect(node.local).to.be.undefined;
+        expect(node.unconfirmedPush).to.be.undefined;
+        await expectNoConflict(this.emitChange);
+      });
+
+      it("keeps the local version for a retry when the PUT was not stored", async function() {
+        await expect(push(this.rs, { statusCode: "timeout" })).to.be.rejected;
+        await fetch(this.rs, "one", "r1");
+
+        let node = await getNode(this.rs);
+        expect(node.common.revision).to.equal("r1");
+        expect(node.local.body).to.equal("two");
+        expect(node.unconfirmedPush).to.be.undefined;
+        expect(this.rs.sync.needsPush(node)).to.be.true;
+
+        await push(this.rs, { statusCode: 200, revision: "r2" });
+        node = await getNode(this.rs);
+        expect(node.common.body).to.equal("two");
+        expect(node.common.revision).to.equal("r2");
+        expect(node.local).to.be.undefined;
+        await expectNoConflict(this.emitChange);
+      });
+
+      it("keeps a newer local edit whose own PUT got a 412 first", async function() {
+        await expect(push(this.rs, { statusCode: "timeout" })).to.be.rejected;
+        await editLocally(this.rs, "three");
+        // Still based on r1, but the server already has "two" at r2.
+        await push(this.rs, { statusCode: 412, revision: "r2" });
+        await fetch(this.rs, "two", "r2");
+
+        const node = await getNode(this.rs);
+        expect(node.common.revision).to.equal("r2");
+        expect(node.local.body).to.equal("three");
+        expect(this.rs.sync.needsPush(node)).to.be.true;
+        await expectNoConflict(this.emitChange);
+      });
+
+      it("drops the remembered PUT when a retry succeeds", async function() {
+        await expect(push(this.rs, { statusCode: "timeout" })).to.be.rejected;
+        expect((await getNode(this.rs)).unconfirmedPush.body).to.equal("two");
+        await push(this.rs, { statusCode: 200, revision: "r2" });
+
+        expect((await getNode(this.rs)).unconfirmedPush).to.be.undefined;
+      });
+
+      it("still reports a conflict when someone else changed the document", async function() {
+        await expect(push(this.rs, { statusCode: "timeout" })).to.be.rejected;
+        await fetch(this.rs, "other", "r2");
+
+        const node = await getNode(this.rs);
+        expect(node.common.body).to.equal("other");
+        expect(node.local).to.be.undefined;
+        expect(node.unconfirmedPush).to.be.undefined;
+        await new Promise(resolve => setTimeout(resolve, 20));
+        expect(this.emitChange.args.map(([e]) => e.origin)).to.deep.equal(["conflict"]);
+      });
+
+      it("does not remember a PUT that was rejected with a 401", async function() {
+        await expect(push(this.rs, { statusCode: 401 })).to.be.rejected;
+
+        const node = await getNode(this.rs);
+        expect(node.push).to.be.undefined;
+        expect(node.unconfirmedPush).to.be.undefined;
+      });
+    });
+
     describe("PUT with conflict", function() {
       beforeEach(async function() {
         this.rs.local.setNodes({
