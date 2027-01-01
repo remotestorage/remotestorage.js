@@ -77,6 +77,13 @@ function isSamePush (a: RSItem | undefined, b: RSItem | undefined): boolean {
          equal(a.body, b.body);
 }
 
+/**
+ * Whether two versions of a document have the same body and content type.
+ */
+function hasSameContent (a: RSItem, b: RSItem): boolean {
+  return a.contentType === b.contentType && equal(a.body, b.body);
+}
+
 const SESSION_ENDED_MESSAGE = 'Sync session ended before the request could be fulfilled.';
 
 /**
@@ -344,7 +351,8 @@ export class Sync {
             (this.corruptRevision(node.common)) ||
             (node.local && this.corruptRevision(node.local)) ||
             (node.remote && this.corruptRevision(node.remote)) ||
-            (node.push && this.corruptRevision(node.push)));
+            (node.push && this.corruptRevision(node.push)) ||
+            (node.unconfirmedPush && this.corruptRevision(node.unconfirmedPush)));
   }
 
   hasTasks (): boolean {
@@ -699,6 +707,29 @@ export class Sync {
   }
 
   /**
+   * Settle a PUT whose outcome was unknown, now that the remote version of the
+   * document is known. If the remote has what was sent, the PUT succeeded:
+   * adopt that version as `common` and keep only a newer local change. Either
+   * way the outcome is no longer unknown.
+   *
+   * @returns `true` if the remote version was adopted, `false` if it still
+   *          needs to be merged
+   */
+  private settleUnconfirmedPush (node: RSNode): boolean {
+    const sent = node.unconfirmedPush;
+    if (!sent || node.remote.body === undefined) { return false; }
+
+    delete node.unconfirmedPush;
+    // Without a local change, the regular merge announces the remote version.
+    if (!node.local || !hasSameContent(sent, node.remote)) { return false; }
+
+    node.common = node.remote;
+    delete node.remote;
+    if (hasSameContent(node.local, sent)) { delete node.local; }
+    return true;
+  }
+
+  /**
    * Merge/process node items after various updates from remote
    */
   autoMerge (node: RSNode): RSNode {
@@ -719,6 +750,8 @@ export class Sync {
       }
       return;
     }
+
+    if (this.settleUnconfirmedPush(node)) { return node; }
 
     // Local changes
     if (node.local) {
@@ -769,6 +802,8 @@ export class Sync {
         nodes[path].common &&
         nodes[path].common.revision === revision) {
       nodes[path].common.timestamp = this.now();
+      // The remote still has the common version, not an unconfirmed push.
+      delete nodes[path].unconfirmedPush;
     }
 
     // An uncached node says nothing about its visibility; leave listings alone.
@@ -1085,8 +1120,12 @@ export class Sync {
       }
       if (ownsPush) { delete node.push; }
 
+      // Keep `unconfirmedPush`: an earlier PUT that was stored without us
+      // knowing also causes a 412 here. The GET that follows tells whether the
+      // conflict is real, and drops it either way.
       nodes[path] = this.autoMerge(node);
     } else {
+      delete node.unconfirmedPush;
       node.common = {
         revision:  revision,
         timestamp: this.now()
@@ -1116,12 +1155,18 @@ export class Sync {
    * Remove push item from cached nodes that failed to sync. When `sentPush`
    * is given, only remove it if it is still the cached push, so a failure
    * does not clear another tab's in-flight push.
+   *
+   * With `outcomeUnknown`, the server may have stored the push regardless.
+   * Remember what was sent, so that it can be recognized in a later GET.
    */
-  async dealWithFailure (path: string, sentPush?: SentPush): Promise<void> {
+  async dealWithFailure (path: string, sentPush?: SentPush, outcomeUnknown: boolean = false): Promise<void> {
     const nodes = await this._sessionLocal.getNodes([path]);
     this.assertCurrentSession();
 
     if (nodes[path] && (!sentPush || isSamePush(nodes[path].push, sentPush))) {
+      if (outcomeUnknown && nodes[path].push) {
+        nodes[path].unconfirmedPush = nodes[path].push;
+      }
       delete nodes[path].push;
       return this._sessionLocal.setNodes(this.flush(nodes));
     }
@@ -1227,7 +1272,11 @@ export class Sync {
         error = new Error('HTTP response code ' + status.statusCode + ' received.');
       }
 
-      return this.dealWithFailure(path, sentPush).then(() => {
+      // The server may have stored a PUT even though no success was reported.
+      const outcomeUnknown = action === 'put' &&
+        (status.networkProblems || Number(status.statusCode) >= 500);
+
+      return this.dealWithFailure(path, sentPush, outcomeUnknown).then(() => {
         this.rs._emit('error', error);
         throw error;
       });
