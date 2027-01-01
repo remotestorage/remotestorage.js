@@ -692,6 +692,40 @@ describe('WireClient', () => {
     });
   });
 
+  describe('ETags', () => {
+    const url = `${BASE_URI}/foo/weak`;
+
+    beforeEach(() => {
+      connectedClient.configure({ storageApi: 'draft-dejong-remotestorage-02' });
+    });
+
+    it('returns the revision of a weak ETag without the W/ prefix', async () => {
+      fetchMock.mock(url, {
+        status: 200, body: 'Hello',
+        headers: { 'Content-Type': 'text/plain; charset=UTF-8', 'ETag': 'W/"r1"' }
+      });
+      const res = await connectedClient.get('/foo/weak');
+      expect(res.revision).to.equal('r1');
+    });
+
+    it('sends a valid If-Match header after receiving a weak ETag', async () => {
+      fetchMock.mock(url, { status: 200, headers: { 'ETag': 'W/"r1"' } });
+      const res = await connectedClient.put('/foo/weak', 'one', 'text/plain');
+      await connectedClient.put('/foo/weak', 'two', 'text/plain', { ifMatch: res.revision });
+      expect(fetchMock.calls()[1][1].headers['If-Match']).to.equal('"r1"');
+    });
+
+    it('strips quotes from strong, weak and unquoted values', () => {
+      expect(connectedClient.stripQuotes('"r1"')).to.equal('r1');
+      expect(connectedClient.stripQuotes('W/"r1"')).to.equal('r1');
+      expect(connectedClient.stripQuotes('r1')).to.equal('r1');
+      expect(connectedClient.stripQuotes('W/r1')).to.equal('W/r1');
+      expect(connectedClient.stripQuotes('"aW/"')).to.equal('aW/');
+      expect(connectedClient.stripQuotes('')).to.equal('');
+      expect(connectedClient.stripQuotes(null)).to.be.null;
+    });
+  });
+
   describe('Token refresh', () => {
     const TOKEN_URL = 'https://example.com/oauth/token';
     const CLIENT_ID = 'https://app.example';
